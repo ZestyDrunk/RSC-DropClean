@@ -219,7 +219,7 @@ _STRINGS = {
     "pick_pid_waiting_btn": {"ja": "クリック待機...", "en": "Waiting..."},
     "start_btn": {"ja": "開始", "en": "Start"},
     "stop_btn": {"ja": "停止", "en": "Stop"},
-    "not_attached": {"ja": "未アタッチ", "en": "Not attached"},
+    "not_attached": {"ja": "停止中（「開始」を押してください）", "en": "Stopped (press Start)"},
     "profile_label_value": {"ja": "プロファイル: {name}", "en": "Profile: {name}"},
     "profile_label_dash": {"ja": "プロファイル: -", "en": "Profile: -"},
     "hide_count_dash": {"ja": "非表示対象: - 件", "en": "Hidden items: -"},
