@@ -44,8 +44,10 @@ import json
 import os
 import queue
 import re
+import shutil
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -71,13 +73,14 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 起動後にバックグラウンドで releases/latest を確認し、新版があれば
 # ダイアログで確認 → DropClean.update に直接DL → 検証 → 実行中EXEを
 # DropClean.old.exe にrename → .update を DropClean.exe にrename → 新EXE起動。
-# ファイル名は固定(.update / .old.exe)で毎回上書きするため世代が溜まらない。
+# 通常のバックアップ名は固定(.update / .old.exe)。.old.exe がロックされている
+# 場合のみ DropClean.old.<pid>.exe に退避し、新EXE起動後に自動削除する。
 UPDATE_API_URL = "https://api.github.com/repos/ZestyDrunk/RSC-DropClean/releases/latest"
 UPDATE_ASSET_NAME = "DropClean.exe"
 UPDATE_CHECKSUM_ASSET_NAME = "DropClean.exe.sha256"
@@ -86,6 +89,11 @@ UPDATE_PART_FILE_NAME = "DropClean.update.part"
 UPDATE_OLD_FILE_NAME = "DropClean.old.exe"
 UPDATE_HTTP_TIMEOUT = 6
 UPDATE_USER_AGENT = f"RSC-DropClean/{APP_VERSION}"
+
+# 更新時に旧プロセスへ引き継ぐ情報（新EXE起動後の後片付け用）
+UPDATE_ENV_OLD_PID = "RSC_DROPCLEAN_UPDATE_OLD_PID"
+UPDATE_ENV_OLD_BOOTLOADER_PID = "RSC_DROPCLEAN_UPDATE_OLD_BOOTLOADER_PID"
+UPDATE_ENV_OLD_MEI = "RSC_DROPCLEAN_UPDATE_OLD_MEI"
 
 
 class UpdateCancelled(Exception):
@@ -153,6 +161,227 @@ def _rename_with_retry(src: str, dst: str, attempts: int = 10, delay: float = 0.
         except OSError:
             time.sleep(delay)
     return False
+
+
+def _clean_release_notes(notes: str) -> str:
+    """
+    更新ダイアログ用にGitHub Release本文を整形する。
+    - Markdownの ** を除去
+    - GitHub自動生成の "Full Changelog: ..." 行（および次行のURL）を除外
+    """
+    lines = []
+    skip_url_line = False
+    for line in (notes or "").replace("**", "").splitlines():
+        text = line.rstrip()
+        low = text.lower()
+        if "full changelog" in low:
+            skip_url_line = "http" not in low
+            continue
+        if skip_url_line:
+            skip_url_line = False
+            if low.strip().startswith("http"):
+                continue
+        lines.append(text)
+    out = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", out)
+
+
+def _old_backup_files(base_dir: str):
+    """アプリフォルダ内の更新バックアップ(.old.exe / .old.<pid>.exe)一覧。"""
+    try:
+        names = os.listdir(base_dir)
+    except OSError:
+        return []
+    result = []
+    for name in names:
+        low = name.lower()
+        if low == UPDATE_OLD_FILE_NAME.lower() or (
+            low.startswith("dropclean.old.") and low.endswith(".exe")
+        ):
+            p = os.path.join(base_dir, name)
+            if os.path.isfile(p):
+                result.append(p)
+    result.sort(key=lambda p: (
+        os.path.basename(p).lower() != UPDATE_OLD_FILE_NAME.lower(),
+        p.lower(),
+    ))
+    return result
+
+
+def _remove_old_backup_files(base_dir: str):
+    """削除できたバックアップを消し、ロック等で残ったファイル一覧を返す。"""
+    remaining = []
+    for p in _old_backup_files(base_dir):
+        try:
+            os.remove(p)
+        except OSError:
+            remaining.append(p)
+    return remaining
+
+
+def _consume_update_handoff_env() -> dict:
+    """旧EXEから引き継いだ更新後片付け用の環境変数を取り出して削除する。"""
+    handoff = {}
+    for key in (UPDATE_ENV_OLD_PID, UPDATE_ENV_OLD_BOOTLOADER_PID, UPDATE_ENV_OLD_MEI):
+        val = os.environ.pop(key, None)
+        if val:
+            handoff[key] = val
+    return handoff
+
+
+def _norm_path(path: str) -> str:
+    try:
+        return os.path.normcase(os.path.abspath(path))
+    except Exception:
+        return ""
+
+
+def _terminate_process(proc, timeout: float = 2.0) -> bool:
+    try:
+        proc.terminate()
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        return False
+    try:
+        proc.wait(timeout=timeout)
+        return True
+    except psutil.TimeoutExpired:
+        try:
+            proc.kill()
+            proc.wait(timeout=timeout)
+            return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.TimeoutExpired):
+            return False
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return False
+
+
+def _find_lingering_bootloader_pids(exe_path: str):
+    """
+    更新後に残ったPyInstaller onefileの親ブートローダー（一時フォルダ削除警告等で
+    待機し続け、.old.exeをロックしているプロセス）を探す。
+    通常の実行中インスタンス（子プロセスがいる親、または親が同じEXEの子）は除外する。
+    """
+    target = _norm_path(exe_path)
+    skip = {os.getpid()}
+    try:
+        skip.add(os.getppid())
+    except Exception:
+        pass
+    found = []
+    try:
+        iterator = psutil.process_iter(["pid"])
+    except Exception:
+        return found
+    for proc in iterator:
+        try:
+            pid = proc.pid
+            if not pid or pid in skip:
+                continue
+            try:
+                p_exe = proc.exe()
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                continue
+            if not p_exe or _norm_path(p_exe) != target:
+                continue
+            # 親も同じEXE = ブートローダーの子(Python本体)なので除外
+            try:
+                parent = proc.parent()
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                parent = None
+            if parent is not None:
+                try:
+                    if _norm_path(parent.exe()) == target:
+                        continue
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                    pass
+            # 子が生きている = 現役のブートローダーなので除外
+            try:
+                if proc.children(recursive=False):
+                    continue
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+            found.append(pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    return found
+
+
+def _kill_old_update_processes(base_dir: str, handoff: dict = None):
+    """
+    旧EXEの残存プロセスを終了する。
+    1) 更新時に引き継いだ旧Python/旧ブートローダーPID（実行ファイルパス一致時のみ）
+    2) 引き継ぎ情報が無い場合のフォールバックとして、残存ブートローダーを検出
+    """
+    exe_path = os.path.join(base_dir, UPDATE_ASSET_NAME)
+    target = _norm_path(exe_path)
+    handoff = handoff or {}
+    killed = []
+    seen = set()
+    for key in (UPDATE_ENV_OLD_PID, UPDATE_ENV_OLD_BOOTLOADER_PID):
+        try:
+            pid = int(handoff.get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+        if pid <= 0 or pid in seen or pid == os.getpid():
+            continue
+        seen.add(pid)
+        try:
+            proc = psutil.Process(pid)
+            try:
+                if _norm_path(proc.exe()) != target:
+                    continue
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                continue
+            if _terminate_process(proc):
+                killed.append(pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    for pid in _find_lingering_bootloader_pids(exe_path):
+        if pid in seen or pid == os.getpid():
+            continue
+        seen.add(pid)
+        try:
+            if _terminate_process(psutil.Process(pid)):
+                killed.append(pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    return killed
+
+
+def _cleanup_old_mei(mei_path: str):
+    """更新前に使っていたPyInstaller一時フォルダ(_MEI*)を安全な範囲で削除する。"""
+    try:
+        if not mei_path:
+            return
+        p = os.path.abspath(mei_path)
+        temp = os.path.abspath(tempfile.gettempdir())
+        if os.path.dirname(p) != temp or not os.path.basename(p).startswith("_MEI"):
+            return
+        if os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def _cleanup_stale_update_files(base_dir: str, handoff: dict = None,
+                                attempts: int = 5, delay: float = 0.8):
+    """
+    更新後の後片付け。旧バックアップ(.old*.exe)が残っていれば削除を試み、
+    ロックされていれば旧プロセスを終了して再試行する。
+    最後まで残った場合はそのパス一覧を返す（次回起動時に再試行される）。
+    """
+    handoff = dict(handoff or {})
+    old_mei = handoff.get(UPDATE_ENV_OLD_MEI)
+    remaining = _remove_old_backup_files(base_dir)
+    for _ in range(max(1, attempts)):
+        if not remaining:
+            break
+        _kill_old_update_processes(base_dir, handoff)
+        handoff = {}
+        time.sleep(delay)
+        remaining = _remove_old_backup_files(base_dir)
+    _cleanup_old_mei(old_mei)
+    return remaining
 
 # ════════════════════════════════════════════════════════════════════
 # ドロップテーブル 1枠(52バイト)の構造
@@ -659,6 +888,7 @@ class DropCleanEngineGUI:
         self._update_progress_bar: Optional[ttk.Progressbar] = None
         self._update_progress_label: Optional[ttk.Label] = None
         self._update_poll_active = False
+        self._update_handoff = _consume_update_handoff_env()
 
         # 前回終了時の位置を復元し、以後は画面上端より上に消えないよう常時制限する
         self._restore_window_position()
@@ -698,6 +928,10 @@ class DropCleanEngineGUI:
         # 起動直後はGUI表示を優先し、少し遅らせてからバックグラウンドで更新確認する
         if self._updater_enabled():
             self._cleanup_update_leftovers()
+            if self._update_handoff or _old_backup_files(self.core.base_dir):
+                # 更新直後は旧プロセス終了待ちがあるため、少し待ってから
+                # バックアップ削除・旧プロセス終了・旧一時フォルダ削除を行う
+                self.root.after(1500, self._start_post_update_cleanup)
             self.root.after(800, self._start_update_check)
         self.root.after(100, self._poll_update_queue)
 
@@ -1252,28 +1486,38 @@ class DropCleanEngineGUI:
     def _cleanup_update_leftovers(self):
         """
         起動時の更新残骸処理:
-          - 本体が無く .old.exe があれば復元
+          - 本体が無くバックアップ(.old*.exe)があれば復元
           - DL途中の .part / 未適用の .update は削除
-          - 前回更新のバックアップ .old.exe は新EXEの起動が通ったこの時点で削除
+          - 前回更新のバックアップは、新EXEの起動が通ったこの時点で削除を試みる
+            （ロックされていれば遅延クリーンアップで旧プロセス終了後に削除）
         """
         base = self.core.base_dir
         exe = os.path.join(base, UPDATE_ASSET_NAME)
-        old = os.path.join(base, UPDATE_OLD_FILE_NAME)
         upd = os.path.join(base, UPDATE_FILE_NAME)
         part = os.path.join(base, UPDATE_PART_FILE_NAME)
-        if not os.path.isfile(exe) and os.path.isfile(old):
-            _rename_with_retry(old, exe)
+        backups = _old_backup_files(base)
+        if not os.path.isfile(exe) and backups:
+            if _rename_with_retry(backups[0], exe):
+                backups = _old_backup_files(base)
         for p in (part, upd):
             if os.path.isfile(p):
                 try:
                     os.remove(p)
                 except OSError:
                     pass
-        if os.path.isfile(exe) and os.path.isfile(old):
-            try:
-                os.remove(old)
-            except OSError:
-                pass
+        if os.path.isfile(exe):
+            _remove_old_backup_files(base)
+
+    def _start_post_update_cleanup(self):
+        """バックグラウンドで更新後の旧バックアップ・旧プロセスを片付ける。"""
+        base = self.core.base_dir
+        handoff = dict(self._update_handoff)
+        self._update_handoff = {}
+        threading.Thread(
+            target=_cleanup_stale_update_files,
+            args=(base, handoff),
+            daemon=True,
+        ).start()
 
     def _start_update_check(self):
         if self._update_check_started or self._update_in_progress:
@@ -1351,7 +1595,7 @@ class DropCleanEngineGUI:
             pass
 
     def _ask_update_dialog(self, info: dict) -> bool:
-        """更新確認のモーダルダイアログ(OK/キャンセル)。OKなら True。"""
+        """更新確認のモーダルダイアログ(アップデート/後で)。アップデートなら True。"""
         win = tk.Toplevel(self.root)
         win.title(i18n.t("update_title"))
         win.transient(self.root)
@@ -1359,12 +1603,46 @@ class DropCleanEngineGUI:
         frame = ttk.Frame(win, padding=16)
         frame.pack(fill="both", expand=True)
         msg = i18n.t("update_available_message", new=info["version"], current=f"v{APP_VERSION}")
-        notes = (info.get("notes") or "").replace("**", "").strip()
+        notes = _clean_release_notes(info.get("notes") or "")
         if notes:
-            if len(notes) > 800:
-                notes = notes[:800] + "…"
             msg += "\n\n" + notes
-        ttk.Label(frame, text=msg, wraplength=480, justify="left").pack(anchor="w")
+        # 更新内容が長くても見切れないよう、読み取り専用テキストを内容に合わせて
+        # 自動拡張する（一定行数を超えた分はスクロールバーで閲覧）。
+        text_row = ttk.Frame(frame)
+        text_row.pack(fill="both", expand=True)
+        bg = ttk.Style(win).lookup("TFrame", "background") or win.cget("background")
+        txt = tk.Text(
+            text_row,
+            wrap="word",
+            width=62,
+            height=1,
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=0,
+            padx=0,
+            pady=0,
+            background=bg,
+            font="TkDefaultFont",
+            cursor="arrow",
+        )
+        txt.insert("1.0", msg)
+        txt.configure(state="disabled")
+        txt.pack(side="left", fill="both", expand=True)
+        vsb = ttk.Scrollbar(text_row, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=vsb.set)
+        # update_idletasks だけでは幅が確定せず折り返し行数が誤るため update を使う
+        win.update()
+        try:
+            cnt = txt.count("1.0", "end-1c", "displaylines")
+            if isinstance(cnt, (tuple, list)):
+                cnt = cnt[0] if cnt else 1
+            display_lines = int(cnt or 1)
+        except (tk.TclError, TypeError, ValueError):
+            display_lines = max(1, len(msg.splitlines()))
+        max_lines = 20
+        txt.configure(height=min(max(display_lines, 1), max_lines))
+        if display_lines > max_lines:
+            vsb.pack(side="right", fill="y")
         btn_row = ttk.Frame(frame)
         btn_row.pack(pady=(14, 0))
         result = {"ok": False}
@@ -1376,8 +1654,8 @@ class DropCleanEngineGUI:
         def on_cancel():
             win.destroy()
 
-        ttk.Button(btn_row, text=i18n.t("update_ok_btn"), command=on_ok).pack(side="left", padx=4)
         ttk.Button(btn_row, text=i18n.t("update_cancel_btn"), command=on_cancel).pack(side="left", padx=4)
+        ttk.Button(btn_row, text=i18n.t("update_ok_btn"), command=on_ok).pack(side="left", padx=4)
         win.protocol("WM_DELETE_WINDOW", on_cancel)
         win.bind("<Escape>", lambda _e: on_cancel())
         self._center_update_window(win)
@@ -1422,7 +1700,7 @@ class DropCleanEngineGUI:
             if self._update_cancel_event is not None:
                 self._update_cancel_event.set()
 
-        ttk.Button(btn_row, text=i18n.t("update_cancel_btn"), command=cancel).pack()
+        ttk.Button(btn_row, text=i18n.t("update_progress_cancel_btn"), command=cancel).pack()
         win.protocol("WM_DELETE_WINDOW", cancel)
         self._update_progress_win = win
         self._center_update_window(win)
@@ -1551,10 +1829,10 @@ class DropCleanEngineGUI:
     def _apply_update(self):
         """
         ダウンロード済みの DropClean.update を適用する:
-          DropClean.exe -> DropClean.old.exe にrename
+          DropClean.exe -> DropClean.old.exe (ロック時は .old.<pid>.exe) にrename
           DropClean.update -> DropClean.exe にrename
           新DropClean.exeを起動してこのプロセスは終了
-        途中失敗時は .old.exe を元に戻す。
+        途中失敗時はバックアップを元に戻す。
         """
         base = self.core.base_dir
         exe = os.path.join(base, UPDATE_ASSET_NAME)
@@ -1566,23 +1844,46 @@ class DropCleanEngineGUI:
             self.worker_thread.join(timeout=2.0)
         self._save_window_position_for_exit()
 
-        if os.path.isfile(old):
+        # 前回更新のバックアップが残っていれば片付ける。ロックされていても
+        # 更新自体は止めず、別名のバックアップへ退避して新EXE起動後に削除する。
+        if _old_backup_files(base):
+            _remove_old_backup_files(base)
+            if _old_backup_files(base):
+                _kill_old_update_processes(base)
+                _remove_old_backup_files(base)
+        backup = old
+        if os.path.exists(old):
+            backup = os.path.join(base, f"DropClean.old.{os.getpid()}.exe")
             try:
-                os.remove(old)
+                if os.path.exists(backup):
+                    os.remove(backup)
             except OSError:
                 pass
-        if not _rename_with_retry(exe, old):
+
+        if not _rename_with_retry(exe, backup):
             self._update_apply_failed(i18n.t("update_apply_failed_rename_old"))
             return
         if not _rename_with_retry(upd, exe):
-            _rename_with_retry(old, exe)
+            _rename_with_retry(backup, exe)
             self._update_apply_failed(i18n.t("update_apply_failed_rename_new"))
             return
+
+        # 新EXE起動後の後片付け用に、旧プロセス情報と旧一時フォルダを引き継ぐ
+        env = os.environ.copy()
+        for key in (UPDATE_ENV_OLD_PID, UPDATE_ENV_OLD_BOOTLOADER_PID, UPDATE_ENV_OLD_MEI):
+            env.pop(key, None)
+        env[UPDATE_ENV_OLD_PID] = str(os.getpid())
+        env[UPDATE_ENV_OLD_BOOTLOADER_PID] = str(os.getppid())
+        mei = getattr(sys, "_MEIPASS", "")
+        if mei:
+            env[UPDATE_ENV_OLD_MEI] = str(mei)
+
         try:
             # windowed EXE(コンソール無し)からの起動でも標準ハンドル不足で失敗しないよう明示的にNULへ
             subprocess.Popen(
                 [exe],
                 cwd=base,
+                env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -1593,7 +1894,7 @@ class DropCleanEngineGUI:
                     os.remove(exe)
             except OSError:
                 pass
-            _rename_with_retry(old, exe)
+            _rename_with_retry(backup, exe)
             self._update_apply_failed(i18n.t("update_apply_failed_launch", err=e))
             return
         self.stop_event.set()

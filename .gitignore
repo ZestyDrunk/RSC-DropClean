@@ -16,6 +16,7 @@ settings.json
 *.update
 *.update.part
 *.old.exe
+*.old.*.exe
 
 # local notes / agent instructions
 TODO_*.md

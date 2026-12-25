@@ -304,11 +304,12 @@ _STRINGS = {
     },
     "update_title": {"ja": "アップデート", "en": "Update"},
     "update_available_message": {
-        "ja": "新しいバージョン {new} があります。\n現在のバージョン: {current}\n\nアップデートしますか？",
-        "en": "A new version {new} is available.\nCurrent version: {current}\n\nUpdate now?",
+        "ja": "新しいバージョンが利用可能です\n\nバージョン {new} が公開されました。現在のバージョンは {current} です。\nアップデートファイル（DropClean.exe）は GitHub Releases からダウンロードします。",
+        "en": "A new version is available\n\nVersion {new} has been released. You are currently on {current}.\nThe update file (DropClean.exe) will be downloaded from GitHub Releases.",
     },
-    "update_ok_btn": {"ja": "OK", "en": "OK"},
-    "update_cancel_btn": {"ja": "キャンセル", "en": "Cancel"},
+    "update_ok_btn": {"ja": "アップデート", "en": "Update"},
+    "update_cancel_btn": {"ja": "後で", "en": "Later"},
+    "update_progress_cancel_btn": {"ja": "キャンセル", "en": "Cancel"},
     "update_download_title": {"ja": "アップデートをダウンロード中", "en": "Downloading Update"},
     "update_downloading_label": {
         "ja": "{version} をダウンロードしています...",
