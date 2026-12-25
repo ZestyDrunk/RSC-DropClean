@@ -666,12 +666,18 @@ class Tooltip:
             win.update_idletasks()
             w, h = win.winfo_reqwidth(), win.winfo_reqheight()
             sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
-            x = self.widget.winfo_rootx() + 6
-            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 5
-            if x + w > sw - 6:
-                x = max(6, sw - w - 6)
-            if y + h > sh - 6:
-                y = max(6, self.widget.winfo_rooty() - h - 5)
+            wx = self.widget.winfo_rootx()
+            wy = self.widget.winfo_rooty()
+            ww = self.widget.winfo_width()
+            # カーソルと重ならないよう、常に対象ウィジェットの上側へ表示する
+            x = wx + (ww - w) // 2
+            y = wy - h - 6
+            if x < 6:
+                x = 6
+            elif x + w > sw - 6:
+                x = sw - w - 6
+            if y < 0:
+                y = 0
             win.geometry(f"+{int(x)}+{int(y)}")
             win.deiconify()
             self._win = win
