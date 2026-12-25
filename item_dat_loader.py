@@ -273,3 +273,83 @@ def load_special_prefix_names(base_dir: Optional[str], lang: str) -> dict:
         pass
 
     return prefix_map
+
+
+# item.dat の prefix(オプション)定義セクションのレイアウト。
+# バージョン3(RSC現行): itemレコード426B、prefixレコード160B、first名は+16から20B(CP932)
+# バージョン5(UTF-8移行版): itemレコード550B、prefixレコード160B、first名は+16から28B(UTF-8)
+# それ以外のバージョン/壊れたファイルでは空辞書を返す。
+_ITEM_PREFIX_RECORD_SIZE = 160
+_ITEM_PREFIX_NAME_OFFSET = 16
+_ITEM_PREFIX_LAYOUTS = {
+    3: (426, 20, "cp932"),
+    4: (550, 28, "utf-8"),
+    5: (550, 28, "utf-8"),
+}
+_ITEM_TRAILER_MAGIC = 0x12345678
+
+
+def load_item_prefix_names(item_dat_path: Optional[str]) -> dict:
+    """
+    item.dat の prefixセクションから serial(prefix ID) -> first名 の辞書を読み込む。
+
+    special_prefixNames.lua に無いID(例: 639以降の新規オプション)のフォールバック用。
+    luaが更新されていない場合でも、item.dat本体には全prefixの英語名が入っている。
+    読み込めない/レイアウト不一致の場合は空辞書を返す。
+    """
+    prefix_map: dict = {}
+    if not item_dat_path or not os.path.isfile(item_dat_path):
+        return prefix_map
+
+    try:
+        with open(item_dat_path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return prefix_map
+
+    if len(data) < 20:
+        return prefix_map
+
+    try:
+        trailer_magic = struct.unpack_from("<I", data, len(data) - 8)[0]
+        version = struct.unpack_from("<i", data, len(data) - 4)[0]
+        if trailer_magic != _ITEM_TRAILER_MAGIC:
+            return prefix_map
+        layout = _ITEM_PREFIX_LAYOUTS.get(version)
+        if layout is None:
+            return prefix_map
+        item_record_size, prefix_name_size, name_encoding = layout
+
+        nation = struct.unpack_from("<i", data, 0)[0]
+        key = generate_scenario_decode_key(nation)
+        item_count = struct.unpack_from("<i", decode_scenario_buffer(data[4:8], key), 0)[0]
+        if item_count < 0:
+            return prefix_map
+
+        pos = 12 + item_count * item_record_size
+        if pos + 4 > len(data) - 8:
+            return prefix_map
+        prefix_count = struct.unpack_from("<i", decode_scenario_buffer(data[pos:pos + 4], key), 0)[0]
+        pos += 4
+        if prefix_count <= 0 or pos + prefix_count * _ITEM_PREFIX_RECORD_SIZE > len(data) - 8:
+            return prefix_map
+
+        for _ in range(prefix_count):
+            # prefixレコードは1件ごとにXOR位相が先頭へ戻る(160Bは71の倍数ではない)ため
+            # 1件ずつ個別に復号する。
+            rec = decode_scenario_buffer(data[pos:pos + _ITEM_PREFIX_RECORD_SIZE], key)
+            pos += _ITEM_PREFIX_RECORD_SIZE
+            serial = struct.unpack_from("<H", rec, 0)[0]
+            raw_name = rec[_ITEM_PREFIX_NAME_OFFSET:_ITEM_PREFIX_NAME_OFFSET + prefix_name_size]
+            null_idx = raw_name.find(b"\x00")
+            if null_idx >= 0:
+                raw_name = raw_name[:null_idx]
+            if not raw_name:
+                continue
+            name = strip_color_tags(raw_name.decode(name_encoding, errors="ignore")).strip()
+            if name:
+                prefix_map[serial] = name
+    except (struct.error, ValueError):
+        return {}
+
+    return prefix_map

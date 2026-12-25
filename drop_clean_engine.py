@@ -68,13 +68,14 @@ from item_dat_loader import (
     resolve_redstone_base_dir,
     load_special_item_names,
     load_special_prefix_names,
+    load_item_prefix_names,
 )
 from dc_manager import DCManager
 from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -1256,9 +1257,12 @@ class EngineCore:
         # luaに無いIDは item.dat の生名(raw_item_names)→それも無ければ ID:xxxx にフォールバック。
         self.names_map: dict = {}
         self.raw_item_names: dict = {}
-        # prefix ID -> 表示名(special_prefixNames.lua由来、言語別)。
+        # prefix(オプション)ID -> 表示名。
+        # lua(special_prefixNames.lua、言語別) → item.datのprefix定義内first名
+        # (raw_prefix_names、lua未更新の639以降等) → #ID の順でフォールバックする。
         # ドロップスロット +0x24/+0x26/+0x28 のオプションIDをログ表示するために使う。
         self.prefix_names_map: dict = {}
+        self.raw_prefix_names: dict = {}
 
         # スロットごとの「前回検知したアイテムID」。表示中(非表示対象でない)ドロップの
         # 新規出現を1回だけログ通知するための差分検知に使う。None = 空/未検知。
@@ -1322,10 +1326,13 @@ class EngineCore:
             base_dir = resolve_redstone_base_dir(self.item_loader)
             self.names_map = load_special_item_names(base_dir, i18n.get_language())
             self.prefix_names_map = load_special_prefix_names(base_dir, i18n.get_language())
+            self.raw_prefix_names = load_item_prefix_names(self.item_loader.resolve_path())
             return len(self.ordered_items), None
         except FileNotFoundError:
             self.ordered_items = []
             self.raw_item_names = {}
+            self.prefix_names_map = {}
+            self.raw_prefix_names = {}
             return 0, i18n.t("item_dat_not_found")
 
     def reload_dc_if_changed(self, force: bool = False):
@@ -2229,7 +2236,9 @@ class DropCleanEngineGUI:
                             or f"ID:{item_id}")
                     opt_names = []
                     for opt_id in options:
-                        opt_name = self.core.prefix_names_map.get(opt_id)
+                        # lua翻訳名 → item.datのprefix定義内first名 → #ID の順でフォールバック
+                        opt_name = (self.core.prefix_names_map.get(opt_id)
+                                    or self.core.raw_prefix_names.get(opt_id))
                         if opt_name:
                             opt_name = opt_name.strip()
                             if opt_name.startswith("[") and opt_name.endswith("]"):

@@ -11,7 +11,7 @@ RSC (Red Stone for Community) 用の外部ドロップクリーンツールで�
 - 対象プロセスの手動選択（更新ボタン / ゲーム画面クリック / PID指定）
 - DC設定画面でアイテムごとに非表示対象を設定（プロファイル保存、最大10件）
 - ドロップアイテムのログ表示：`[x,y][アイテム名][op1][op2][op3]`
-  - オプション（接頭辞）は `special_prefixNames.lua` の名称に変換
+  - オプション（接頭辞）は `special_prefixNames.lua` の名称に変換（luaに無いIDは item.dat の prefix 名を使用）
 - ゲームのアップデートで構造が変わっても追従しやすいコードアンカー方式で
   ドロップテーブルを特定
 - 配布用EXE（`DropClean.exe`）は起動時にGitHub Releasesの最新版を確認し、
