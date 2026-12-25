@@ -75,7 +75,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.13"
+APP_VERSION = "1.0.14"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -1060,18 +1060,43 @@ class DropListView(tk.Frame):
         self.hover_index = None
         self.selected_index = None
         self._row_bounds = []
+        self._cfg_after = None
+        self._configured_once = False
         self.canvas = tk.Canvas(self, width=1, height=height, bg=c["panel"], highlightthickness=0, bd=0)
         self.vsb = SlimScrollbar(self, self.canvas.yview, surface="panel", width=6)
         self.canvas.configure(yscrollcommand=self.vsb.set)
         self.canvas.pack(side="left", fill="both", expand=True)
         self.vsb.pack(side="right", fill="y", padx=(3, 0))
-        self.canvas.bind("<Configure>", lambda _e: self._redraw())
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
         self.canvas.bind("<Motion>", self._on_motion)
         self.canvas.bind("<Leave>", self._on_leave)
         self.canvas.bind("<Button-1>", self._on_click)
         self.canvas.bind("<MouseWheel>", self._on_wheel)
         self._apply_theme()
         ui_theme.subscribe(self._apply_theme)
+
+    def _on_canvas_configure(self, _e=None):
+        if not self._configured_once:
+            self._configured_once = True
+            self._redraw()
+            return
+        # リサイズ中は行レイアウト再計算が重いので、落ち着いてから1回だけ再描画する
+        if self._cfg_after is not None:
+            try:
+                self.after_cancel(self._cfg_after)
+            except tk.TclError:
+                pass
+        try:
+            self._cfg_after = self.after(60, self._flush_canvas_configure)
+        except tk.TclError:
+            self._cfg_after = None
+
+    def _flush_canvas_configure(self):
+        self._cfg_after = None
+        try:
+            self._redraw()
+        except tk.TclError:
+            pass
 
     def _apply_theme(self):
         try:
@@ -1167,46 +1192,35 @@ class DropListView(tk.Frame):
                 cv.configure(scrollregion=(0, 0, w, self._height))
                 return
             time_x = 10
-            pos_x = 52
-            item_x = 100
+            item_x = 60
+            opt_x = 180
             right_x = w - 5
-            item_max = 145
+            item_max = opt_x - item_x - 8
             y = 3
             for i, row in enumerate(self.rows):
                 y1 = y
-                item_text = self._fit_text(f["list_bold"], row.get("item", ""), item_max)
-                item_w = f["list_bold"].measure(item_text)
-                opt_x = item_x + item_w + 10
+                item_text = self._fit_text(f["list_bold"], str(row.get("item", "")), item_max)
                 opts = [str(o) for o in (row.get("options") or []) if str(o)]
                 chip_specs = []
+                max_line_w = max(40, right_x - opt_x)
                 for opt in opts:
-                    text = self._fit_text(f["chip"], opt, max(24, right_x - item_x - 10))
+                    text = self._fit_text(f["chip"], opt, max(24, max_line_w - 10))
                     cw = max(22, f["chip"].measure(text) + 10)
                     chip_specs.append((text, cw))
                 opt_lines = []
-                inline = False
                 if chip_specs:
-                    total_w = sum(cw for _, cw in chip_specs) + 3 * (len(chip_specs) - 1)
-                    if total_w <= right_x - opt_x:
-                        inline = True
-                        opt_lines = [chip_specs]
-                    else:
-                        line = []
-                        line_w = 0
-                        max_line_w = right_x - item_x
-                        for text, cw in chip_specs:
-                            if cw > max_line_w:
-                                text = self._fit_text(f["chip"], text, max(24, max_line_w - 10))
-                                cw = max(22, f["chip"].measure(text) + 10)
-                            if line and line_w + 3 + cw > max_line_w:
-                                opt_lines.append(line)
-                                line = []
-                                line_w = 0
-                            line.append((text, cw))
-                            line_w += cw + (3 if len(line) > 1 else 0)
-                        if line:
+                    line = []
+                    line_w = 0
+                    for text, cw in chip_specs:
+                        if line and line_w + 3 + cw > max_line_w:
                             opt_lines.append(line)
-                extra_lines = 0 if inline or not opt_lines else len(opt_lines)
+                            line = []
+                            line_w = 0
+                        line.append((text, cw))
+                        line_w += cw + (3 if len(line) > 1 else 0)
+                    if line:
+                        opt_lines.append(line)
+                extra_lines = max(0, len(opt_lines) - 1)
                 row_h = self.ROW_H + extra_lines * self.OPT_LINE_H
                 y2 = y1 + row_h
                 hovered = (i == self.hover_index)
@@ -1238,9 +1252,6 @@ class DropListView(tk.Frame):
                 cy = y1 + self.ROW_H / 2.0
                 cv.create_text(time_x, cy, text=row.get("time", ""), anchor="w",
                                fill=c["dim"], font=f["tiny"])
-                cv.create_text(pos_x, cy,
-                               text=f"{row.get('x', '')}, {row.get('y', '')}", anchor="w",
-                               fill=c["muted"], font=f["tiny"])
                 item_color = c["text"]
                 if rk == "rare":
                     item_color = c["rare_text"]
@@ -1252,15 +1263,10 @@ class DropListView(tk.Frame):
                                anchor="w", fill=item_color, font=f["list_bold"])
                 if not opts:
                     cv.create_text(opt_x + 2, cy, text="—", anchor="w", fill=c["dim"], font=f["tiny"])
-                elif inline:
-                    cx = opt_x
-                    for text, cw in chip_specs:
-                        self._draw_chip(cv, cx, cy, cw, text, c, f)
-                        cx += cw + 3
                 else:
                     for li, line in enumerate(opt_lines):
-                        line_cy = y1 + self.ROW_H + li * self.OPT_LINE_H + self.OPT_LINE_H / 2.0
-                        cx = item_x
+                        line_cy = cy + li * self.OPT_LINE_H
+                        cx = opt_x
                         for text, cw in line:
                             self._draw_chip(cv, cx, line_cy, cw, text, c, f)
                             cx += cw + 3
@@ -1633,7 +1639,7 @@ class DropCleanEngineGUI:
         self._poll_root_click_while_modal()
 
         self._build_ui()
-        self.root.minsize(408, 0)
+        self.root.minsize(440, 0)
 
         # EngineCore初期化中(GUI構築前)に発生したログ(DC.dat自動復元など)をまとめて出力
         for msg in self.core.pending_log_messages:
@@ -1778,15 +1784,12 @@ class DropCleanEngineGUI:
         lbl_time = ui_theme.ThemedLabel(header, text=i18n.t("col_time"), fg_key="dim",
                                         bg_key="panel", font=f["tiny_bold"])
         lbl_time.place(x=10, rely=0.5, anchor="w")
-        lbl_pos = ui_theme.ThemedLabel(header, text=i18n.t("col_pos"), fg_key="dim",
-                                       bg_key="panel", font=f["tiny_bold"])
-        lbl_pos.place(x=52, rely=0.5, anchor="w")
         lbl_item = ui_theme.ThemedLabel(header, text=i18n.t("col_item"), fg_key="table_head",
                                         bg_key="panel", font=f["tiny_bold"])
-        lbl_item.place(x=100, rely=0.5, anchor="w")
+        lbl_item.place(x=60, rely=0.5, anchor="w")
         lbl_opt = ui_theme.ThemedLabel(header, text=i18n.t("col_opt"), fg_key="table_head",
                                        bg_key="panel", font=f["tiny_bold"])
-        lbl_opt.place(relx=1.0, x=-103, rely=0.5, anchor="w")
+        lbl_opt.place(x=180, rely=0.5, anchor="w")
 
         self.drop_list = DropListView(self._drops_view, height=148)
         self.drop_list.pack(fill="x")

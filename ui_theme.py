@@ -584,6 +584,9 @@ class GlassButton(tk.Canvas):
         self._img = None
         self._img_key = None
         self._text_item = None
+        self._cfg_after = None
+        self._pending_width = None
+        self._configured_once = False
         _font_key = font_key or ("button_primary" if self._style == "primary" else "button")
         # ボタン文字は太字にしない（small_bold/tiny_bold 指定のボタンも通常ウェイトへ）
         if _font_key == "small_bold":
@@ -623,11 +626,38 @@ class GlassButton(tk.Canvas):
             pass
 
     def _on_configure(self, e=None):
-        if e is not None and e.width != self._width:
-            self._width = max(e.width, self._calc_width())
-            tk.Canvas.configure(self, width=self._width)
-            self._img_key = None
-            self._redraw()
+        if e is None or e.width == self._width:
+            return
+        self._pending_width = e.width
+        if not self._configured_once:
+            self._configured_once = True
+            self._apply_pending_width()
+            return
+        # ウィンドウリサイズ中は毎回描画すると重いので、落ち着いてから1回だけ再描画する
+        if self._cfg_after is not None:
+            try:
+                self.after_cancel(self._cfg_after)
+            except tk.TclError:
+                pass
+        try:
+            self._cfg_after = self.after(55, self._apply_pending_width)
+        except tk.TclError:
+            self._cfg_after = None
+
+    def _apply_pending_width(self):
+        self._cfg_after = None
+        w = self._pending_width
+        if w is None:
+            return
+        self._pending_width = None
+        try:
+            if w != self._width:
+                self._width = max(w, self._calc_width())
+                tk.Canvas.configure(self, width=self._width)
+                self._img_key = None
+                self._redraw()
+        except tk.TclError:
+            pass
 
     def _visual_state(self):
         if self._state == "disabled":
@@ -733,6 +763,9 @@ class RoundedCard(tk.Frame):
         self._img = None
         self._bg_item = None
         self._last_key = None
+        self._cfg_after = None
+        self._pending_size = None
+        self._configured_once = False
         c = colors()
         super().__init__(parent, bg=c["bg"], highlightthickness=0, bd=0, **kwargs)
         self._bg_canvas = tk.Canvas(self, highlightthickness=0, bd=0, bg=c["bg"])
@@ -754,7 +787,32 @@ class RoundedCard(tk.Frame):
             pass
 
     def _on_configure(self, e):
-        self._redraw(e.width, e.height)
+        self._pending_size = (e.width, e.height)
+        if not self._configured_once:
+            self._configured_once = True
+            self._flush_configure()
+            return
+        # リサイズ中は角丸PNG生成が重いため、操作が落ち着いてから1回だけ再生成する
+        if self._cfg_after is not None:
+            try:
+                self.after_cancel(self._cfg_after)
+            except tk.TclError:
+                pass
+        try:
+            self._cfg_after = self.after(60, self._flush_configure)
+        except tk.TclError:
+            self._cfg_after = None
+
+    def _flush_configure(self):
+        self._cfg_after = None
+        size = self._pending_size
+        if size is None:
+            return
+        self._pending_size = None
+        try:
+            self._redraw(size[0], size[1])
+        except tk.TclError:
+            pass
 
     def _redraw(self, w=None, h=None):
         try:
