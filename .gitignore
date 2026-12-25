@@ -1,0 +1,23 @@
+# build artifacts
+build/
+dist/
+__pycache__/
+*.pyc
+*.pyo
+
+# local app data / profiles
+DC/
+DC.dat
+settings.json
+行商/
+実行/
+
+# updater staging / backup
+*.update
+*.update.part
+*.old.exe
+
+# local notes / agent instructions
+TODO_*.md
+AGENTS.md
+ドロップクリーン_シグネチャ更新メモ.md
