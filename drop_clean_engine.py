@@ -76,7 +76,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.28"
+APP_VERSION = "1.0.29"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -1742,12 +1742,19 @@ class DropCleanEngineGUI:
         )
         self.stop_btn.config(state="disabled")
         self.stop_btn.pack(side="left", padx=(6, 0))
+        self.theme_btn = ui_theme.GlassButton(
+            row, "", self._toggle_theme,
+            height=28, padx=0, min_width=28, surface="panel", font_key="small",
+            icon=self._theme_icon(),
+            tooltip=lambda: i18n.t("theme_to_light") if ui_theme.current() == "dark" else i18n.t("theme_to_dark"),
+        )
+        self.theme_btn.pack(side="right")
         self.status_var = tk.StringVar(value=i18n.t("not_attached"))
         self.status_label = tk.Label(row, textvariable=self.status_var, bg=c["panel"],
                                      fg=c["muted"], font=f["small"], anchor="w")
         self.status_label.pack(side="left", padx=(8, 0))
 
-        # 選択中DC・非表示件数・テーマ・DC設定
+        # 選択中DC・非表示件数・DC設定
         self.card_profile = ui_theme.RoundedCard(self.root, padding=7)
         self.card_profile.pack(fill="x", padx=pad, pady=3)
         frame_info = self.card_profile.body
@@ -1765,13 +1772,6 @@ class DropCleanEngineGUI:
             height=28, padx=10, surface="panel", font_key="small",
         )
         self.dc_settings_btn.pack(side="right")
-        self.theme_btn = ui_theme.GlassButton(
-            frame_info, "", self._toggle_theme,
-            height=28, padx=0, min_width=28, surface="panel", font_key="small",
-            icon=self._theme_icon(),
-            tooltip=lambda: i18n.t("theme_to_light") if ui_theme.current() == "dark" else i18n.t("theme_to_dark"),
-        )
-        self.theme_btn.pack(side="right", padx=(0, 6))
 
         # ドロップリスト開閉ボタン(通常ボタンサイズ・左寄せ)
         self._log_expanded = False
