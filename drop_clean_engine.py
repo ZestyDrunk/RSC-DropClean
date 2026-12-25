@@ -61,6 +61,7 @@ import pymem.pattern
 import pymem.process
 
 import i18n
+import ui_theme
 from app_settings import AppSettings
 from item_dat_loader import (
     ItemDatLoader,
@@ -73,7 +74,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -868,6 +869,7 @@ SLOT_COUNT = 1024
 # スロット内オフセット
 OFF_SERIAL = 0      # 2バイト: 枠index(空き枠は 0xFFFF)
 OFF_ITEM_ID = 2     # 2バイト: アイテムID(空き枠は 0xFFFF)
+OFF_TYPE = 0x04     # 2バイト: ドロップ種別(0=NORMAL,1=RARE,2=UNIQUE,3=LITTLE_GOOD,4=SUPER_UNIQUE,5=PRINCESS_WEAPON)
 OFF_COORDS = 0x0A   # 6 x int32: 座標3組 (x1,y1, x2,y2, x3,y3)
 COORD_DWORDS = 6
 OFF_OPTIONS = 0x24  # WORD x3: prefix(オプション)ID。0xFFFF=なし
@@ -948,6 +950,290 @@ class WindowPicker:
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return pid.value if pid.value else None
+
+
+def _canvas_round_rect(canvas: tk.Canvas, x1, y1, x2, y2, r, **kwargs):
+    r = max(0, min(r, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
+    pts = [
+        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+        x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+        x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+    ]
+    return canvas.create_polygon(pts, smooth=True, splinesteps=10, **kwargs)
+
+
+class SlimScrollbar(tk.Canvas):
+    """テーマに馴染む細いスクロールバー。"""
+
+    def __init__(self, parent, command, surface: str = "panel", width: int = 6):
+        self._command = command
+        self._surface = surface
+        self._first = 0.0
+        self._last = 1.0
+        self._drag = None
+        c = ui_theme.colors()
+        super().__init__(parent, width=width, height=1, highlightthickness=0, bd=0, bg=c[surface], cursor="arrow")
+        self._width = width
+        self.bind("<Configure>", lambda _e: self._redraw())
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<B1-Motion>", self._on_drag)
+        self.bind("<ButtonRelease-1>", lambda _e: setattr(self, "_drag", None))
+        ui_theme.subscribe(self._on_theme)
+        self._redraw()
+
+    def _on_theme(self):
+        try:
+            self.configure(bg=ui_theme.colors()[self._surface])
+            self._redraw()
+        except tk.TclError:
+            pass
+
+    def set(self, first, last):
+        try:
+            self._first = max(0.0, min(1.0, float(first)))
+            self._last = max(0.0, min(1.0, float(last)))
+            self._redraw()
+        except (tk.TclError, ValueError):
+            pass
+
+    def _thumb_coords(self):
+        h = max(1, self.winfo_height())
+        if self._last - self._first >= 0.999:
+            return None
+        y1 = self._first * h + 2
+        y2 = self._last * h - 2
+        if y2 - y1 < 16:
+            mid = (y1 + y2) / 2.0
+            y1, y2 = mid - 8, mid + 8
+        return max(1, y1), min(h - 1, y2)
+
+    def _redraw(self):
+        try:
+            self.delete("all")
+            coords = self._thumb_coords()
+            if coords is None:
+                return
+            c = ui_theme.colors()
+            x = self._width / 2.0
+            self.create_line(x, coords[0], x, coords[1], fill=c["scroll_thumb"], width=max(3, self._width - 2), capstyle="round")
+        except tk.TclError:
+            pass
+
+    def _on_press(self, event):
+        coords = self._thumb_coords()
+        if coords is None:
+            return
+        if coords[0] <= event.y <= coords[1]:
+            self._drag = (event.y, self._first)
+        else:
+            h = max(1, self.winfo_height())
+            try:
+                self._command("moveto", max(0.0, min(1.0, event.y / h - (self._last - self._first) / 2)))
+            except tk.TclError:
+                pass
+
+    def _on_drag(self, event):
+        if self._drag is None:
+            return
+        y0, first0 = self._drag
+        h = max(1, self.winfo_height())
+        try:
+            self._command("moveto", max(0.0, min(1.0, first0 + (event.y - y0) / h)))
+        except tk.TclError:
+            pass
+
+
+class DropListView(tk.Frame):
+    """コンパクトなドロップリスト(Canvas描画・角丸行・レア色アクセント・オプションチップ)。"""
+
+    ROW_H = 26
+    ROW_GAP = 2
+    MAX_ROWS = 500
+
+    def __init__(self, parent, height: int = 148):
+        c = ui_theme.colors()
+        super().__init__(parent, bg=c["panel"])
+        self._height = height
+        self.rows = []
+        self.hover_index = None
+        self.selected_index = None
+        self.canvas = tk.Canvas(self, width=1, height=height, bg=c["panel"], highlightthickness=0, bd=0)
+        self.vsb = SlimScrollbar(self, self.canvas.yview, surface="panel", width=6)
+        self.canvas.configure(yscrollcommand=self.vsb.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.vsb.pack(side="right", fill="y", padx=(3, 0))
+        self.canvas.bind("<Configure>", lambda _e: self._redraw())
+        self.canvas.bind("<Motion>", self._on_motion)
+        self.canvas.bind("<Leave>", self._on_leave)
+        self.canvas.bind("<Button-1>", self._on_click)
+        self.canvas.bind("<MouseWheel>", self._on_wheel)
+        self._apply_theme()
+        ui_theme.subscribe(self._apply_theme)
+
+    def _apply_theme(self):
+        try:
+            c = ui_theme.colors()
+            self.configure(bg=c["panel"])
+            self.canvas.configure(bg=c["panel"])
+            self._redraw()
+        except tk.TclError:
+            pass
+
+    def set_rows(self, rows):
+        self.rows = list(rows[-self.MAX_ROWS:])
+        self._redraw()
+        try:
+            self.canvas.yview_moveto(1.0)
+        except tk.TclError:
+            pass
+
+    def add_drop(self, row: dict):
+        self.rows.append(row)
+        if len(self.rows) > self.MAX_ROWS:
+            self.rows = self.rows[-self.MAX_ROWS:]
+            if self.selected_index is not None:
+                self.selected_index = max(0, self.selected_index - 1)
+        self._redraw()
+        try:
+            self.canvas.yview_moveto(1.0)
+        except tk.TclError:
+            pass
+
+    def _on_wheel(self, event):
+        try:
+            self.canvas.yview_scroll(int(-event.delta / 120), "units")
+        except tk.TclError:
+            pass
+
+    def _row_at(self, y):
+        idx = int((y - 3) // (self.ROW_H + self.ROW_GAP))
+        if 0 <= idx < len(self.rows):
+            return idx
+        return None
+
+    def _on_motion(self, event):
+        idx = self._row_at(event.y)
+        if idx != self.hover_index:
+            self.hover_index = idx
+            self.canvas.configure(cursor="hand2" if idx is not None else "")
+            self._redraw()
+
+    def _on_leave(self, _e=None):
+        if self.hover_index is not None:
+            self.hover_index = None
+            self.canvas.configure(cursor="")
+            self._redraw()
+
+    def _on_click(self, event):
+        idx = self._row_at(event.y)
+        if idx is not None:
+            self.selected_index = idx
+            self._redraw()
+
+    def _fit_text(self, font, text, max_width):
+        if max_width <= 4:
+            return ""
+        if font.measure(text) <= max_width:
+            return text
+        t = text
+        while len(t) > 1 and font.measure(t + "…") > max_width:
+            t = t[:-1]
+        return t + "…" if t else ""
+
+    def _redraw(self):
+        try:
+            cv = self.canvas
+            w = max(300, cv.winfo_width())
+            c = ui_theme.colors()
+            f = ui_theme.fonts(self)
+            cv.delete("all")
+            if not self.rows:
+                cv.create_text(w / 2.0, self._height / 2.0, text=i18n.t("drop_list_empty"),
+                               fill=c["dim"], font=f["small"])
+                cv.configure(scrollregion=(0, 0, w, self._height))
+                return
+            step = self.ROW_H + self.ROW_GAP
+            total_h = len(self.rows) * step + 6
+            cv.configure(scrollregion=(0, 0, w, max(total_h, self._height)))
+            time_x = 11
+            pos_x = 57
+            item_x = 114
+            opt_w = 92
+            opt_x = max(item_x + 70, w - opt_w - 6)
+            item_max = opt_x - item_x - 5
+            rarity_key = {"normal": "normal", "rare": "rare", "unique": "unique", "super": "super"}
+            for i, row in enumerate(self.rows):
+                y1 = 3 + i * step
+                y2 = y1 + self.ROW_H
+                hovered = (i == self.hover_index)
+                selected = (i == self.selected_index)
+                if selected:
+                    fill = c["row_selected"]
+                    outline = c["row_hover_border"]
+                elif hovered:
+                    fill = c["row_hover"]
+                    outline = c["row_hover_border"]
+                elif i % 2 == 1:
+                    fill = c["row_alt"]
+                    outline = ""
+                else:
+                    fill = c["panel"]
+                    outline = ""
+                _canvas_round_rect(cv, 2, y1, w - 2, y2, 8, fill=fill,
+                                   outline=outline, width=1 if outline else 0)
+                rk = row.get("rarity", "normal")
+                accent = None
+                if rk == "rare":
+                    accent = c["accent"]
+                elif rk == "unique":
+                    accent = c["gold"]
+                elif rk == "super":
+                    accent = c["super_text"]
+                if accent:
+                    cv.create_line(6, y1 + 7, 6, y2 - 7, fill=accent, width=2, capstyle="round")
+                cy = (y1 + y2) / 2.0
+                cv.create_text(time_x, cy, text=row.get("time", ""), anchor="w",
+                               fill=c["dim"], font=f["tiny"])
+                cv.create_text(pos_x, cy,
+                               text=f"{row.get('x', '')}, {row.get('y', '')}", anchor="w",
+                               fill=c["muted"], font=f["tiny"])
+                item_color = c["text"]
+                if rk == "rare":
+                    item_color = c["rare_text"]
+                elif rk == "unique":
+                    item_color = c["unique_text"]
+                elif rk == "super":
+                    item_color = c["super_text"]
+                cv.create_text(item_x, cy,
+                               text=self._fit_text(f["list_bold"], row.get("item", ""), item_max),
+                               anchor="w", fill=item_color, font=f["list_bold"])
+                opts = row.get("options") or []
+                if not opts:
+                    cv.create_text(opt_x + 2, cy, text="—", anchor="w", fill=c["dim"], font=f["tiny"])
+                else:
+                    cx = opt_x
+                    for opt in opts:
+                        chip_text = self._fit_text(f["chip"], str(opt), opt_w - 10)
+                        cw = f["chip"].measure(chip_text) + 10
+                        if cx + cw > w - 5:
+                            break
+                        _canvas_round_rect(cv, cx, y1 + 7, cx + cw, y2 - 7, 7,
+                                           fill=c["chip_bg"], outline=c["chip_border"], width=1)
+                        cv.create_text(cx + cw / 2.0, cy, text=chip_text, anchor="center",
+                                       fill=c["chip_text"], font=f["chip"])
+                        cx += cw + 3
+        except tk.TclError:
+            pass
+
+
+def _rarity_from_type(dtype: int) -> str:
+    if dtype in (4, 5):
+        return "super"
+    if dtype == 2:
+        return "unique"
+    if dtype in (1, 3):
+        return "rare"
+    return "normal"
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1191,7 +1477,7 @@ class EngineCore:
         入れ替わったり、新しく湧いた場合にだけ1回検知する)。
 
         戻り値: (今回のループで書き換えたスロット数,
-                 新規に出現した表示中アイテムの (id, 実X座標, 実Y座標, slot, アドレス, オプションIDリスト) リスト)
+                 新規に出現した表示中アイテムの (id, X座標, Y座標, slot, アドレス, オプションIDリスト, 種別) リスト)
 
         読み取りは全スロット分(SLOT_COUNT * SLOT_SIZE)を1回の
         ReadProcessMemory呼び出しでまとめて取得し、Python側でパースする。
@@ -1234,8 +1520,9 @@ class EngineCore:
                     opt_id = struct.unpack_from("<H", buf, base + OFF_OPTIONS + i * 2)[0]
                     if opt_id != 0xFFFF:
                         options.append(opt_id)
-                # slot番号・実アドレスも一緒に返す(検証用)。
-                new_visible.append((item_id, x_raw // DISPLAY_X_DIV, y_raw // DISPLAY_Y_DIV, slot, data_start + base, options))
+                # slot番号・実アドレス・種別も一緒に返す(検証・表示用)。
+                dtype = struct.unpack_from("<H", buf, base + OFF_TYPE)[0]
+                new_visible.append((item_id, x_raw // DISPLAY_X_DIV, y_raw // DISPLAY_Y_DIV, slot, data_start + base, options, dtype))
             self.slot_last_item_id[slot] = item_id
 
         return hidden_count, new_visible
@@ -1251,7 +1538,13 @@ class DropCleanEngineGUI:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.core = EngineCore()
-        self.log_queue: "queue.Queue[str]" = queue.Queue()
+        ui_theme.set_theme(self.core.settings.theme)
+        ui_theme.apply_root_theme(root)
+        self._status_kind = "idle"
+        self.drop_rows = []
+        self._expanded_view = "drops"
+        ui_theme.subscribe(self._apply_theme)
+        self.log_queue: "queue.Queue" = queue.Queue()
         self.stop_event = threading.Event()
         self.worker_thread: threading.Thread = None
         self.attached_pid = None
@@ -1288,6 +1581,7 @@ class DropCleanEngineGUI:
         self._poll_root_click_while_modal()
 
         self._build_ui()
+        self.root.minsize(408, 0)
 
         # EngineCore初期化中(GUI構築前)に発生したログ(DC.dat自動復元など)をまとめて出力
         for msg in self.core.pending_log_messages:
@@ -1327,86 +1621,195 @@ class DropCleanEngineGUI:
     def _build_ui(self):
         pad = 8
         self._pad = pad
+        c = ui_theme.colors()
+        f = ui_theme.fonts(self.root)
+        self.root.configure(bg=c["bg"])
 
-        frame_proc = ttk.LabelFrame(self.root, text=i18n.t("target_process_frame"))
-        frame_proc.pack(fill="x", padx=pad, pady=(pad, 4))
-
-        row = ttk.Frame(frame_proc)
-        row.pack(fill="x", padx=8, pady=8)
-
+        # 対象プロセス
+        self.card_proc = ui_theme.RoundedCard(self.root, padding=7)
+        self.card_proc.pack(fill="x", padx=pad, pady=(8, 3))
+        row = self.card_proc.body
+        ui_theme.ThemedLabel(row, text=i18n.t("target_process_frame"), fg_key="muted",
+                             bg_key="panel", font=f["small"]).pack(side="left", padx=(1, 5))
         self.process_var = tk.StringVar()
         self.process_combo = ttk.Combobox(row, textvariable=self.process_var, state="readonly", width=20)
-        self.process_combo.pack(side="left", fill="x", expand=True)
+        self.process_combo.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.refresh_btn = ui_theme.GlassButton(
+            row, i18n.t("refresh_btn"), self._refresh_processes,
+            height=26, padx=8, surface="panel", font_key="small_bold",
+        )
+        self.refresh_btn.pack(side="left", padx=(0, 3))
+        self.pick_pid_btn = ui_theme.GlassButton(
+            row, i18n.t("pick_pid_btn"), self._on_pick_pid_click,
+            height=26, padx=8, surface="panel", font_key="small_bold",
+            tooltip=lambda: i18n.t("pick_pid_tooltip"),
+        )
+        self.pick_pid_btn.pack(side="left")
 
-        ttk.Button(row, text=i18n.t("refresh_btn"), command=self._refresh_processes).pack(side="left", padx=(4, 0))
-        self.pick_pid_btn = ttk.Button(row, text=i18n.t("pick_pid_btn"), command=self._on_pick_pid_click)
-        self.pick_pid_btn.pack(side="left", padx=(4, 0))
-
-        frame_ctrl = ttk.Frame(self.root)
-        frame_ctrl.pack(fill="x", padx=pad, pady=4)
-
-        self.start_btn = ttk.Button(frame_ctrl, text=i18n.t("start_btn"), command=self._on_start)
-        self.start_btn.pack(side="left", padx=4)
-        self.stop_btn = ttk.Button(frame_ctrl, text=i18n.t("stop_btn"), command=self._on_stop, state="disabled")
-        self.stop_btn.pack(side="left", padx=4)
-
+        # 開始/停止/状態
+        self.card_ctrl = ui_theme.RoundedCard(self.root, padding=7)
+        self.card_ctrl.pack(fill="x", padx=pad, pady=3)
+        row = self.card_ctrl.body
+        self.start_btn = ui_theme.GlassButton(
+            row, i18n.t("start_btn"), self._on_start, style="primary",
+            height=30, padx=13, surface="panel", font_key="button_primary",
+        )
+        self.start_btn.pack(side="left")
+        self.stop_btn = ui_theme.GlassButton(
+            row, i18n.t("stop_btn"), self._on_stop, style="normal",
+            height=28, padx=11, surface="panel", font_key="button",
+        )
+        self.stop_btn.config(state="disabled")
+        self.stop_btn.pack(side="left", padx=(5, 0))
         self.status_var = tk.StringVar(value=i18n.t("not_attached"))
-        self.status_label = ttk.Label(frame_ctrl, textvariable=self.status_var, foreground="#333")
-        self.status_label.pack(side="left", padx=16)
+        self.status_label = tk.Label(row, textvariable=self.status_var, bg=c["panel"],
+                                     fg=c["muted"], font=f["small_bold"], anchor="w")
+        self.status_label.pack(side="left", padx=(8, 0))
 
-        frame_info = ttk.Frame(self.root)
-        frame_info.pack(fill="x", padx=pad, pady=(0, 4))
+        # プロファイル・非表示件数・テーマ・DC設定
+        frame_info = ui_theme.ThemedFrame(self.root, bg_key="bg")
+        frame_info.pack(fill="x", padx=pad + 2, pady=(3, 2))
         self.profile_var = tk.StringVar(value=i18n.t("profile_label_dash"))
-        ttk.Label(frame_info, textvariable=self.profile_var, foreground="#333").pack(side="left", padx=(0, 16))
+        ui_theme.ThemedLabel(frame_info, textvariable=self.profile_var, fg_key="muted",
+                             bg_key="bg", font=f["small"]).pack(side="left")
         self.hide_count_var = tk.StringVar(value=i18n.t("hide_count_dash"))
-        ttk.Label(frame_info, textvariable=self.hide_count_var, foreground="#555").pack(side="left")
-#        ttk.Button(frame_info, text="DC.dat再読込", command=self._on_reload_dc).pack(side="right")
-#        ttk.Button(frame_info, text="item.dat再読込", command=self._on_reload_itemdat).pack(side="right", padx=(0, 8))
-        ttk.Button(frame_info, text=i18n.t("open_dc_settings_btn"), command=self._open_settings).pack(side="right", padx=(0, 8))
+        ui_theme.ThemedLabel(frame_info, textvariable=self.hide_count_var, fg_key="muted",
+                             bg_key="bg", font=f["small"]).pack(side="left", padx=(10, 0))
+        self.dc_settings_btn = ui_theme.GlassButton(
+            frame_info, i18n.t("open_dc_settings_btn"), self._open_settings,
+            height=25, padx=8, surface="bg", font_key="small_bold",
+        )
+        self.dc_settings_btn.pack(side="right")
+        self.theme_btn = ui_theme.GlassButton(
+            frame_info, self._theme_icon(), self._toggle_theme,
+            height=25, padx=6, min_width=25, surface="bg", font_key="small_bold",
+            tooltip=lambda: i18n.t("theme_to_light") if ui_theme.current() == "dark" else i18n.t("theme_to_dark"),
+        )
+        self.theme_btn.pack(side="right", padx=(0, 4))
 
-        # ── ログ(初期状態は折りたたみ。ボタンで開閉する) ──
+        # ドロップリスト開閉ボタン
         self._log_expanded = False
-        self._expanded_height = None  # ユーザーが手動でウィンドウを広げていた場合、その高さを覚えておく
+        self._expanded_height = None
+        self.log_toggle_btn = ui_theme.GlassButton(
+            self.root, self._log_toggle_text(), self._toggle_log,
+            height=29, padx=11, surface="bg", font_key="small_bold",
+        )
+        self.log_toggle_btn.pack(fill="x", padx=pad, pady=(2, 0))
 
-        frame_log_header = ttk.Frame(self.root)
-        self.frame_log_header = frame_log_header
-        frame_log_header.pack(fill="x", padx=pad, pady=(0, pad))
-        self.log_toggle_btn = ttk.Button(frame_log_header, text=self._log_toggle_text(), command=self._toggle_log)
-        self.log_toggle_btn.pack(side="left")
+        # 展開パネル(ドロップリスト / システムログ)
+        self.list_card = ui_theme.RoundedCard(self.root, padding=7)
+        body = self.list_card.body
+        head = ui_theme.ThemedFrame(body, bg_key="panel")
+        head.pack(fill="x", padx=1, pady=(0, 4))
+        title_box = ui_theme.ThemedFrame(head, bg_key="panel")
+        title_box.pack(side="left", fill="x", expand=True)
+        self.list_title_label = ui_theme.ThemedLabel(
+            title_box, text=i18n.t("drop_list_title"), fg_key="text_strong",
+            bg_key="panel", font=f["bold"], anchor="w",
+        )
+        self.list_title_label.pack(anchor="w")
+        self.list_sub_label = ui_theme.ThemedLabel(
+            title_box, text=i18n.t("drop_list_sub"), fg_key="dim",
+            bg_key="panel", font=f["tiny"], anchor="w",
+        )
+        self.list_sub_label.pack(anchor="w")
+        self.view_btn = ui_theme.GlassButton(
+            head, i18n.t("view_log_btn"), self._toggle_expanded_view,
+            height=22, padx=7, surface="panel", font_key="tiny_bold",
+        )
+        self.view_btn.pack(side="right")
 
-        self.frame_log_body = ttk.Frame(self.root)
-        # 初期状態では pack しない(折りたたみ = 非表示)。中身のText自体は
-        # 常に作っておき、非表示中もログ内容はバッファに溜め続ける。
+        self._drops_view = ui_theme.ThemedFrame(body, bg_key="panel")
+        header = ui_theme.ThemedFrame(self._drops_view, bg_key="panel", height=16)
+        header.pack(fill="x", padx=2, pady=(0, 2))
+        header.pack_propagate(False)
+        lbl_time = ui_theme.ThemedLabel(header, text=i18n.t("col_time"), fg_key="dim",
+                                        bg_key="panel", font=f["tiny_bold"])
+        lbl_time.place(x=11, rely=0.5, anchor="w")
+        lbl_pos = ui_theme.ThemedLabel(header, text=i18n.t("col_pos"), fg_key="dim",
+                                       bg_key="panel", font=f["tiny_bold"])
+        lbl_pos.place(x=57, rely=0.5, anchor="w")
+        lbl_item = ui_theme.ThemedLabel(header, text=i18n.t("col_item"), fg_key="table_head",
+                                        bg_key="panel", font=f["tiny_bold"])
+        lbl_item.place(x=114, rely=0.5, anchor="w")
+        lbl_opt = ui_theme.ThemedLabel(header, text=i18n.t("col_opt"), fg_key="table_head",
+                                       bg_key="panel", font=f["tiny_bold"])
+        lbl_opt.place(relx=1.0, x=-103, rely=0.5, anchor="w")
 
-        self.log_text = tk.Text(self.frame_log_body, height=16, width=1, state="disabled", wrap="word")
-        vsb = ttk.Scrollbar(self.frame_log_body, orient="vertical", command=self.log_text.yview)
-        self.log_text.configure(yscrollcommand=vsb.set)
-        self.log_text.pack(side="left", fill="both", expand=True, padx=(4, 0), pady=4)
-        vsb.pack(side="right", fill="y", pady=4)
+        self.drop_list = DropListView(self._drops_view, height=148)
+        self.drop_list.pack(fill="x")
+
+        self._log_view = ui_theme.ThemedFrame(body, bg_key="panel")
+        self.log_text = tk.Text(
+            self._log_view, height=9, width=1, state="disabled", wrap="word",
+            bg=c["list_bg"], fg=c["text"], insertbackground=c["text"], relief="flat",
+            bd=0, highlightthickness=0, font=f["small"], padx=4, pady=3,
+        )
+        self.log_vsb = SlimScrollbar(self._log_view, self.log_text.yview, surface="panel", width=6)
+        self.log_text.configure(yscrollcommand=self.log_vsb.set)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        self.log_vsb.pack(side="right", fill="y", padx=(3, 0))
+        self._drops_view.pack(fill="x")
+
+    def _theme_icon(self) -> str:
+        return "☾" if ui_theme.current() == "dark" else "☀"
+
+    def _apply_theme(self):
+        try:
+            c = ui_theme.colors()
+            self.root.configure(bg=c["bg"])
+            ui_theme.apply_ttk_style(self.root)
+            if hasattr(self, "status_label"):
+                self._set_status(self.status_var.get(), self._status_kind)
+            if hasattr(self, "log_text"):
+                self.log_text.configure(bg=c["list_bg"], fg=c["text"], insertbackground=c["text"],
+                                        selectbackground=c["row_selected"], selectforeground=c["text_strong"])
+            if hasattr(self, "theme_btn"):
+                self.theme_btn.config(text=self._theme_icon())
+        except tk.TclError:
+            pass
+
+    def _toggle_theme(self):
+        ui_theme.toggle()
+        self.core.settings.theme = ui_theme.current()
+        self.core.settings.save()
 
     def _log_toggle_text(self) -> str:
-        arrow = "▼" if self._log_expanded else "▶"
-        return f"{arrow} {i18n.t('log_frame')}"
+        return i18n.t("drop_list_hide") if self._log_expanded else i18n.t("drop_list_show")
 
     def _toggle_log(self):
         self._log_expanded = not self._log_expanded
         if self._log_expanded:
-            self.frame_log_body.pack(fill="both", expand=True, padx=self._pad, pady=(0, self._pad))
-            if self._expanded_height:
-                # 以前ユーザーが手動で広げていた高さがあれば復元する
-                self.root.update_idletasks()
-                w = self.root.winfo_width()
-                self.root.geometry(f"{w}x{self._expanded_height}")
-        else:
-            # 折りたたむ前に、今の高さ(手動で広げていたかもしれない値)を覚えておく
+            if self._expanded_view == "log":
+                self._drops_view.pack_forget()
+                self._log_view.pack(fill="both", expand=True)
+            else:
+                self._log_view.pack_forget()
+                self._drops_view.pack(fill="x")
+            self.list_card.pack(fill="both", expand=True, padx=self._pad, pady=(4, self._pad))
             self.root.update_idletasks()
+        else:
             self._expanded_height = self.root.winfo_height()
-            self.frame_log_body.pack_forget()
-            # 明示サイズ指定を解除し、中身(ログ非表示分)に合わせて自動フィットさせる。
-            # 手動リサイズ後は自動フィットが効かなくなるTkinterの仕様への対策。
+            self.list_card.pack_forget()
             self.root.update_idletasks()
             self.root.geometry("")
         self.log_toggle_btn.config(text=self._log_toggle_text())
+
+    def _toggle_expanded_view(self):
+        if self._expanded_view == "drops":
+            self._expanded_view = "log"
+            self._drops_view.pack_forget()
+            self._log_view.pack(fill="both", expand=True)
+            self.list_title_label.config(text=i18n.t("log_frame"))
+            self.list_sub_label.config(text="")
+            self.view_btn.config(text=i18n.t("view_drops_btn"))
+        else:
+            self._expanded_view = "drops"
+            self._log_view.pack_forget()
+            self._drops_view.pack(fill="x")
+            self.list_title_label.config(text=i18n.t("drop_list_title"))
+            self.list_sub_label.config(text=i18n.t("drop_list_sub"))
+            self.view_btn.config(text=i18n.t("view_log_btn"))
 
     # ── プロセス一覧 ──
     def _refresh_processes(self):
@@ -1442,7 +1845,7 @@ class DropCleanEngineGUI:
 
         self._pid_picker_active = True
         self._pid_picker_last_state = False
-        self.pick_pid_btn.config(text=i18n.t("click_prompt"))
+        self.pick_pid_btn.config(text=i18n.t("pick_pid_waiting_btn"))
         self.process_combo.config(state="disabled")
         self._set_status(i18n.t("waiting_for_click"), self.COLOR_BUSY)
         self.root.bind("<Escape>", self._on_pid_picker_escape)
@@ -1819,22 +2222,28 @@ class DropCleanEngineGUI:
 
             try:
                 _, new_visible = self.core.scan_and_hide(pm, data_start)
-                for item_id, x, y, slot, addr, options in new_visible:
+                for item_id, x, y, slot, addr, options, dtype in new_visible:
                     # lua翻訳名 → item.datの生名 → ID:xxxx の順でフォールバック
                     name = (self.core.names_map.get(item_id)
                             or self.core.raw_item_names.get(item_id)
                             or f"ID:{item_id}")
-                    msg = f"[{x},{y}][{name}]"
+                    opt_names = []
                     for opt_id in options:
                         opt_name = self.core.prefix_names_map.get(opt_id)
                         if opt_name:
                             opt_name = opt_name.strip()
                             if opt_name.startswith("[") and opt_name.endswith("]"):
                                 opt_name = opt_name[1:-1]
-                            msg += f"[{opt_name}]"
+                            opt_names.append(opt_name)
                         else:
-                            msg += f"[#{opt_id}]"
-                    self.log_queue.put(f"__LOG__{msg}")
+                            opt_names.append(f"#{opt_id}")
+                    payload = {
+                        "time": time.strftime("%H:%M:%S"),
+                        "x": x, "y": y, "item": name,
+                        "options": opt_names,
+                        "rarity": _rarity_from_type(dtype),
+                    }
+                    self.log_queue.put("__DROP__" + json.dumps(payload, ensure_ascii=False))
             except Exception as e:
                 self.log_queue.put(f"__LOG__{i18n.t('memory_access_failed', err=e)}")
                 break
@@ -1855,6 +2264,15 @@ class DropCleanEngineGUI:
                 self._update_hide_count_label()
             elif msg.startswith("__DCSTATUS__"):
                 self._update_hide_count_label()
+            elif msg.startswith("__DROP__"):
+                try:
+                    row = json.loads(msg[len("__DROP__"):])
+                    self.drop_rows.append(row)
+                    if len(self.drop_rows) > DropListView.MAX_ROWS:
+                        self.drop_rows = self.drop_rows[-DropListView.MAX_ROWS:]
+                    self.drop_list.add_drop(row)
+                except Exception:
+                    pass
             elif msg.startswith("__LOG__"):
                 self._log(msg[len("__LOG__"):])
             else:
@@ -2027,11 +2445,14 @@ class DropCleanEngineGUI:
 
     def _ask_update_dialog(self, info: dict) -> bool:
         """更新確認のモーダルダイアログ(アップデート/後で)。アップデートなら True。"""
+        c = ui_theme.colors()
+        f = ui_theme.fonts(self.root)
         win = tk.Toplevel(self.root)
         win.title(i18n.t("update_title"))
+        win.configure(bg=c["bg"])
         win.transient(self.root)
         win.resizable(False, False)
-        frame = ttk.Frame(win, padding=16)
+        frame = tk.Frame(win, bg=c["bg"], padx=14, pady=14)
         frame.pack(fill="both", expand=True)
         msg = i18n.t("update_available_message", new=info["version"], current=f"v{APP_VERSION}")
         notes = _clean_release_notes(info.get("notes") or "")
@@ -2039,9 +2460,8 @@ class DropCleanEngineGUI:
             msg += "\n\n" + notes
         # 更新内容が長くても見切れないよう、読み取り専用テキストを内容に合わせて
         # 自動拡張する（一定行数を超えた分はスクロールバーで閲覧）。
-        text_row = ttk.Frame(frame)
+        text_row = tk.Frame(frame, bg=c["bg"])
         text_row.pack(fill="both", expand=True)
-        bg = ttk.Style(win).lookup("TFrame", "background") or win.cget("background")
         txt = tk.Text(
             text_row,
             wrap="word",
@@ -2052,14 +2472,20 @@ class DropCleanEngineGUI:
             highlightthickness=0,
             padx=0,
             pady=0,
-            background=bg,
-            font="TkDefaultFont",
+            background=c["bg"],
+            foreground=c["text"],
+            selectbackground=c["row_selected"],
+            selectforeground=c["text_strong"],
+            font=f["base"],
             cursor="arrow",
         )
         txt.insert("1.0", msg)
         txt.configure(state="disabled")
         txt.pack(side="left", fill="both", expand=True)
-        vsb = ttk.Scrollbar(text_row, orient="vertical", command=txt.yview)
+        vsb = tk.Scrollbar(text_row, orient="vertical", command=txt.yview, width=8,
+                           relief="flat", bd=0, highlightthickness=0,
+                           bg=c["scroll_thumb"], troughcolor=c["scroll_trough"],
+                           activebackground=c["table_head"])
         txt.configure(yscrollcommand=vsb.set)
         # update_idletasks だけでは幅が確定せず折り返し行数が誤るため update を使う
         win.update()
@@ -2074,7 +2500,7 @@ class DropCleanEngineGUI:
         txt.configure(height=min(max(display_lines, 1), max_lines))
         if display_lines > max_lines:
             vsb.pack(side="right", fill="y")
-        btn_row = ttk.Frame(frame)
+        btn_row = tk.Frame(frame, bg=c["bg"])
         btn_row.pack(pady=(14, 0))
         result = {"ok": False}
 
@@ -2085,8 +2511,10 @@ class DropCleanEngineGUI:
         def on_cancel():
             win.destroy()
 
-        ttk.Button(btn_row, text=i18n.t("update_cancel_btn"), command=on_cancel).pack(side="left", padx=4)
-        ttk.Button(btn_row, text=i18n.t("update_ok_btn"), command=on_ok).pack(side="left", padx=4)
+        ui_theme.GlassButton(btn_row, i18n.t("update_cancel_btn"), on_cancel,
+                             height=28, padx=13, surface="bg", font_key="small_bold").pack(side="left", padx=4)
+        ui_theme.GlassButton(btn_row, i18n.t("update_ok_btn"), on_ok, style="primary",
+                             height=29, padx=15, surface="bg", font_key="small_bold").pack(side="left", padx=4)
         win.protocol("WM_DELETE_WINDOW", on_cancel)
         win.bind("<Escape>", lambda _e: on_cancel())
         self._center_update_window(win)
@@ -2109,29 +2537,32 @@ class DropCleanEngineGUI:
         ).start()
 
     def _show_update_progress(self, info: dict):
+        c = ui_theme.colors()
+        f = ui_theme.fonts(self.root)
         win = tk.Toplevel(self.root)
         win.title(i18n.t("update_download_title"))
+        win.configure(bg=c["bg"])
         win.transient(self.root)
         win.resizable(False, False)
-        frame = ttk.Frame(win, padding=16)
+        frame = tk.Frame(win, bg=c["bg"], padx=14, pady=14)
         frame.pack(fill="both", expand=True)
-        ttk.Label(
-            frame,
-            text=i18n.t("update_downloading_label", version=info["version"]),
-        ).pack(anchor="w")
-        self._update_progress_label = ttk.Label(frame, text=i18n.t("update_progress_start"))
+        tk.Label(frame, text=i18n.t("update_downloading_label", version=info["version"]),
+                 bg=c["bg"], fg=c["text"], font=f["base"]).pack(anchor="w")
+        self._update_progress_label = tk.Label(frame, text=i18n.t("update_progress_start"),
+                                               bg=c["bg"], fg=c["muted"], font=f["small"])
         self._update_progress_label.pack(anchor="w", pady=(8, 4))
-        bar = ttk.Progressbar(frame, length=400, maximum=100, mode="determinate")
+        bar = ttk.Progressbar(frame, length=380, maximum=100, mode="determinate")
         bar.pack(fill="x")
         self._update_progress_bar = bar
-        btn_row = ttk.Frame(frame)
+        btn_row = tk.Frame(frame, bg=c["bg"])
         btn_row.pack(pady=(12, 0))
 
         def cancel():
             if self._update_cancel_event is not None:
                 self._update_cancel_event.set()
 
-        ttk.Button(btn_row, text=i18n.t("update_progress_cancel_btn"), command=cancel).pack()
+        ui_theme.GlassButton(btn_row, i18n.t("update_progress_cancel_btn"), cancel,
+                             height=28, padx=13, surface="bg", font_key="small_bold").pack()
         win.protocol("WM_DELETE_WINDOW", cancel)
         self._update_progress_win = win
         self._center_update_window(win)
@@ -2470,22 +2901,40 @@ class DropCleanEngineGUI:
 
     # ── ログ出力 ──
     def _log(self, msg: str):
-        self.log_text.config(state="normal")
-        self.log_text.insert("end", f"{time.strftime('%H:%M:%S')}  {msg}\n")
-        self.log_text.see("end")
-        self.log_text.config(state="disabled")
+        try:
+            self.log_text.config(state="normal")
+            self.log_text.insert("end", f"{time.strftime('%H:%M:%S')}  {msg}\n")
+            self.log_text.see("end")
+            self.log_text.config(state="disabled")
+        except tk.TclError:
+            pass
 
     # ── ステータス表示(状態が一目で分かるよう色/太字を切り替える) ──
-    COLOR_IDLE = "#333333"     # 未アタッチ等、平常時
-    COLOR_BUSY = "#b8860b"     # アタッチ中/停止中など、処理中の一時状態
-    COLOR_RUNNING = "#0057d8"  # 実行中(監視中)。ここが一番分かってほしい状態なので目立たせる
+    COLOR_IDLE = "idle"
+    COLOR_BUSY = "busy"
+    COLOR_RUNNING = "running"
 
     def _set_status(self, text: str, color: str = COLOR_IDLE, bold: bool = False):
         self.status_var.set(text)
-        self.status_label.config(
-            foreground=color,
-            font=("TkDefaultFont", 9, "bold" if bold else "normal"),
-        )
+        self._status_kind = color
+        kind = color
+        if kind in ("idle", "#333333"):
+            kind = "idle"
+        elif kind in ("busy", "#b8860b"):
+            kind = "busy"
+        elif kind in ("running", "#0057d8"):
+            kind = "running"
+        else:
+            kind = "idle"
+        c = ui_theme.colors()
+        fg = {"idle": c["muted"], "busy": c["gold"], "running": c["status"]}[kind]
+        try:
+            self.status_label.config(
+                bg=c["panel"], fg=fg,
+                font=ui_theme.fonts(self.root)["small_bold" if kind != "idle" else "small"],
+            )
+        except tk.TclError:
+            pass
 
 
 def main():
@@ -2512,8 +2961,10 @@ def main():
         settings.language = lang
         settings.save()
     i18n.set_language(settings.language)
+    ui_theme.set_theme(settings.theme)
 
     root = tk.Tk()
+    root.configure(bg=ui_theme.colors()["bg"])
     DropCleanEngineGUI(root)
     root.mainloop()
 

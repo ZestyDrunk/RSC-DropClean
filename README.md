@@ -7,6 +7,7 @@ RSC (Red Stone for Community) 用の外部ドロップクリーンツールで�
 ## 特徴
 
 - 日本語 / English のUI切り替え（初回起動時に選択、`settings.json` に保存）
+- ライトモード / ダークモードの切り替え（画面右上のボタン、`settings.json` に保存）
 - 対象プロセスの手動選択（更新ボタン / ゲーム画面クリック / PID指定）
 - DC設定画面でアイテムごとに非表示対象を設定（プロファイル保存、最大10件）
 - ドロップアイテムのログ表示：`[x,y][アイテム名][op1][op2][op3]`
@@ -53,6 +54,7 @@ python -m PyInstaller --clean --noconfirm DropClean.spec
 | `drop_clean_engine.py` | 本体GUI・ドロップテーブル特定・書き換え・ログ |
 | `item_dat_loader.py` | item.dat 復号、アイテム名/オプション名の読み込み |
 | `i18n.py` | 日本語/英語のUI文言 |
+| `ui_theme.py` | ライト/ダークテーマ、角丸ボタン、ドロップリストなどのUI部品 |
 | `app_settings.py` | `settings.json` の読み書き |
 | `dc_manager.py` | DCプロファイル管理 |
 | `dc_setting_gui.py` | DC設定画面 |

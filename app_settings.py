@@ -22,6 +22,7 @@ class AppSettings:
         self.window_x: Optional[int] = None  # 本体ウィンドウの最後の位置(閉じた時点)
         self.window_y: Optional[int] = None
         self.language: str = ""  # "ja" / "en"。空文字は未選択(初回起動時にダイアログで選ばせる)
+        self.theme: str = "light"  # "light" / "dark"
 
         self.load()
 
@@ -36,6 +37,8 @@ class AppSettings:
             self.window_x = data.get("window_x", self.window_x)
             self.window_y = data.get("window_y", self.window_y)
             self.language = data.get("language", self.language)
+            theme = data.get("theme", self.theme)
+            self.theme = theme if theme in ("light", "dark") else "light"
         except (OSError, json.JSONDecodeError):
             # 壊れている場合はデフォルト値のまま続行
             pass
@@ -47,6 +50,7 @@ class AppSettings:
             "window_x": self.window_x,
             "window_y": self.window_y,
             "language": self.language,
+            "theme": self.theme,
         }
         try:
             with open(self.path, "w", encoding="utf-8") as f:

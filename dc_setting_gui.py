@@ -16,6 +16,7 @@ from typing import Optional
 
 import re
 import i18n
+import ui_theme
 from app_settings import AppSettings
 from dc_manager import DCManager, MAX_PROFILES
 from item_dat_loader import (
@@ -94,6 +95,9 @@ class DCSettingApp:
         # 本体経由で起動された場合は既に言語が設定されているが、単体起動時のために
         # ここでも念のため反映しておく(設定済みなら実質何もしない)。
         i18n.set_language(self.settings.language or "ja")
+        ui_theme.set_theme(self.settings.theme)
+        ui_theme.apply_root_theme(self.root)
+        ui_theme.subscribe(self._apply_theme)
 
         self.root.title(i18n.t("dc_settings_title"))
         self.root.geometry("470x640")
@@ -142,11 +146,12 @@ class DCSettingApp:
         self.profile_combo.pack(side="left", padx=4, pady=8)
         self.profile_combo.bind("<<ComboboxSelected>>", self._on_profile_selected)
 
-        ttk.Label(
+        ui_theme.ThemedLabel(
             self.root,
             text=i18n.t("dc_auto_apply_info"),
-            foreground="#555",
-            wraplength=440,
+            fg_key="muted", bg_key="bg",
+            font=ui_theme.fonts(self.root)["small"],
+            wraplength=440, justify="left",
         ).pack(fill="x", padx=pad)
 
         # パネル2: カテゴリ + 検索
@@ -177,16 +182,21 @@ class DCSettingApp:
         row3 = ttk.Frame(frame3)
         row3.pack(fill="x", padx=8, pady=8)
 
-        ttk.Button(row3, text=i18n.t("bulk_on_display"), command=lambda: self._bulk_set(True, only_display=True)).pack(side="left", padx=4)
-        ttk.Button(row3, text=i18n.t("bulk_off_display"), command=lambda: self._bulk_set(False, only_display=True)).pack(side="left", padx=4)
-        ttk.Button(row3, text=i18n.t("bulk_on_all"), command=lambda: self._bulk_set(True, only_display=False)).pack(side="left", padx=4)
-        ttk.Button(row3, text=i18n.t("bulk_off_all"), command=lambda: self._bulk_set(False, only_display=False)).pack(side="left", padx=4)
+        for text, cmd in (
+            (i18n.t("bulk_on_display"), lambda: self._bulk_set(True, only_display=True)),
+            (i18n.t("bulk_off_display"), lambda: self._bulk_set(False, only_display=True)),
+            (i18n.t("bulk_on_all"), lambda: self._bulk_set(True, only_display=False)),
+            (i18n.t("bulk_off_all"), lambda: self._bulk_set(False, only_display=False)),
+        ):
+            ui_theme.GlassButton(row3, text, cmd, height=26, padx=8,
+                                 surface="panel", font_key="small_bold").pack(side="left", padx=3)
 
-        ttk.Label(
+        ui_theme.ThemedLabel(
             self.root,
             text=i18n.t("check_meaning_info"),
-            foreground="#555",
-            wraplength=440,
+            fg_key="muted", bg_key="bg",
+            font=ui_theme.fonts(self.root)["small"],
+            wraplength=440, justify="left",
         ).pack(fill="x", padx=pad, pady=(4, 0))
 
         # アイテム一覧(Treeview、チェック状態はテキストプレフィックスで表現)
@@ -203,7 +213,37 @@ class DCSettingApp:
 
         # ステータスバー
         self.status_var = tk.StringVar(value="")
-        ttk.Label(self.root, textvariable=self.status_var, anchor="w").pack(fill="x", padx=pad, pady=(0, pad))
+        self.status_label = ui_theme.ThemedLabel(
+            self.root, textvariable=self.status_var, fg_key="muted", bg_key="bg",
+            font=ui_theme.fonts(self.root)["small"], anchor="w",
+        )
+        self.status_label.pack(fill="x", padx=pad, pady=(0, pad))
+
+    def _apply_theme(self):
+        try:
+            c = ui_theme.colors()
+            self.root.configure(bg=c["bg"])
+            ui_theme.apply_ttk_style(self.root)
+            if self.search_listbox is not None:
+                self._style_search_listbox()
+        except tk.TclError:
+            pass
+
+    def _style_search_listbox(self):
+        if self.search_listbox is None:
+            return
+        c = ui_theme.colors()
+        try:
+            self.search_listbox.configure(
+                bg=c["field_bg"], fg=c["text"],
+                selectbackground=c["tree_sel_bg"], selectforeground=c["tree_sel_fg"],
+                highlightthickness=1, highlightbackground=c["panel_border"],
+                relief="flat", bd=0, font=ui_theme.fonts(self.root)["base"],
+            )
+            if self.search_popup is not None:
+                self.search_popup.configure(bg=c["panel_border"])
+        except tk.TclError:
+            pass
 
     # ── 初期ロード ──
     def _init_load(self):
@@ -451,6 +491,7 @@ class DCSettingApp:
             self.search_listbox = tk.Listbox(self.search_popup, height=self.SEARCH_PREVIEW_LIMIT, activestyle="dotbox")
             self.search_listbox.pack(fill="both", expand=True)
             self.search_listbox.bind("<Button-1>", self._on_search_listbox_click)
+            self._style_search_listbox()
 
         self.search_listbox.delete(0, "end")
         if self._search_preview_indices:
@@ -579,8 +620,11 @@ class DCSettingApp:
 def main():
     # 単体起動時は言語選択ダイアログは出さず、保存済みの設定(無ければ日本語)を使う。
     # 言語選択ダイアログは本体(drop_clean_engine.py)の初回起動時のみ表示する。
-    i18n.set_language(AppSettings(get_base_dir()).language or "ja")
+    settings = AppSettings(get_base_dir())
+    i18n.set_language(settings.language or "ja")
+    ui_theme.set_theme(settings.theme)
     root = tk.Tk()
+    root.configure(bg=ui_theme.colors()["bg"])
     app = DCSettingApp(root)
     root.mainloop()
 

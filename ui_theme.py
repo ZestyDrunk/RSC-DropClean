@@ -1,0 +1,780 @@
+# ui_theme.py
+# --------------------------------------------------------------------------
+# ライト/ダークテーマ、角丸クリアボタン、角丸パネル、ツールチップなどの
+# 共通UI部品。Tkinter標準の見た目に頼らず、必要な画像は実行時に生成する。
+# --------------------------------------------------------------------------
+
+import base64
+import ctypes
+import math
+import struct
+import tkinter as tk
+import tkinter.font as tkfont
+import zlib
+from tkinter import ttk
+
+THEMES = ("light", "dark")
+_current_theme = "light"
+_listeners = []
+_font_cache = {}
+_style_roots = set()
+
+
+def current() -> str:
+    return _current_theme
+
+
+def colors(theme: str = None) -> dict:
+    name = theme or _current_theme
+    if name == "dark":
+        return {
+            "bg": "#070b10",
+            "panel": "#121922",
+            "panel_border": "#24323f",
+            "panel_highlight": "#2b3a49",
+            "card_inner": "#151d27",
+            "list_bg": "#10161e",
+            "text": "#e9f3fb",
+            "text_strong": "#ffffff",
+            "muted": "#91a6ba",
+            "dim": "#63798e",
+            "line": "#1d2833",
+            "row_alt": "#151d27",
+            "row_hover": "#18323a",
+            "row_hover_border": "#2a6570",
+            "row_selected": "#1b3a44",
+            "table_head": "#7edbe6",
+            "field_bg": "#18222d",
+            "field_border": "#2d4050",
+            "chip_bg": "#12353d",
+            "chip_border": "#2b6f7a",
+            "chip_text": "#8ef2f8",
+            "btn_text": "#f3fbff",
+            "btn_text_disabled": "#9fb2c2",
+            "gold": "#ffd166",
+            "unique_text": "#ffd166",
+            "super_text": "#ff9b6a",
+            "rare_text": "#ffffff",
+            "accent": "#32d4e4",
+            "status": "#7edbe6",
+            "scroll_trough": "#10161e",
+            "scroll_thumb": "#2a3a49",
+            "tooltip_bg": "#141d28",
+            "tooltip_border": "#3b5565",
+            "tooltip_text": "#e9f3fb",
+            "tree_bg": "#10161e",
+            "tree_fg": "#e9f3fb",
+            "tree_head_bg": "#19212b",
+            "tree_head_fg": "#7edbe6",
+            "tree_sel_bg": "#1e3a44",
+            "tree_sel_fg": "#ffffff",
+            "entry_bg": "#18222d",
+            "entry_fg": "#e9f3fb",
+            "button_ttk_bg": "#1b2b37",
+            "button_ttk_fg": "#e9f3fb",
+            "button_ttk_active": "#264252",
+            "button_ttk_border": "#3d6c7a",
+            "disabled_fg": "#63798e",
+        }
+    return {
+        "bg": "#eaf3f7",
+        "panel": "#ffffff",
+        "panel_border": "#cbdde6",
+        "panel_highlight": "#ffffff",
+        "card_inner": "#f7fbfd",
+        "list_bg": "#f8fbfd",
+        "text": "#102330",
+        "text_strong": "#071721",
+        "muted": "#5a7386",
+        "dim": "#8096a6",
+        "line": "#dbe8ef",
+        "row_alt": "#f1f7fa",
+        "row_hover": "#e2f5f9",
+        "row_hover_border": "#9fdbe5",
+        "row_selected": "#d6f1f6",
+        "table_head": "#0d7f92",
+        "field_bg": "#ffffff",
+        "field_border": "#bfd5e0",
+        "chip_bg": "#e2f5f8",
+        "chip_border": "#9bd6e0",
+        "chip_text": "#076c7e",
+        "btn_text": "#0c1b24",
+        "btn_text_disabled": "#6f8798",
+        "gold": "#b37a00",
+        "unique_text": "#9a6500",
+        "super_text": "#c24c22",
+        "rare_text": "#071721",
+        "accent": "#0aa9bd",
+        "status": "#0d7f92",
+        "scroll_trough": "#f8fbfd",
+        "scroll_thumb": "#b7d5de",
+        "tooltip_bg": "#ffffff",
+        "tooltip_border": "#a9cad6",
+        "tooltip_text": "#102330",
+        "tree_bg": "#ffffff",
+        "tree_fg": "#102330",
+        "tree_head_bg": "#eef6f9",
+        "tree_head_fg": "#0d7f92",
+        "tree_sel_bg": "#d6f1f6",
+        "tree_sel_fg": "#071721",
+        "entry_bg": "#ffffff",
+        "entry_fg": "#102330",
+        "button_ttk_bg": "#e6f6f9",
+        "button_ttk_fg": "#0a4d59",
+        "button_ttk_active": "#ceeef4",
+        "button_ttk_border": "#86cfd9",
+        "disabled_fg": "#7a909f",
+    }
+
+
+def subscribe(callback):
+    if callback not in _listeners:
+        _listeners.append(callback)
+
+
+def unsubscribe(callback):
+    try:
+        _listeners.remove(callback)
+    except ValueError:
+        pass
+
+
+def set_theme(name: str):
+    global _current_theme
+    if name not in THEMES:
+        name = "light"
+    if name == _current_theme:
+        return
+    _current_theme = name
+    for cb in list(_listeners):
+        try:
+            cb()
+        except Exception:
+            pass
+
+
+def toggle() -> str:
+    set_theme("dark" if _current_theme == "light" else "light")
+    return _current_theme
+
+
+def _pick_family(root) -> str:
+    try:
+        fams = set(tkfont.families(root))
+    except Exception:
+        fams = set()
+    for name in ("Yu Gothic UI", "Meiryo UI", "Segoe UI", "Arial"):
+        if name in fams:
+            return name
+    return "TkDefaultFont"
+
+
+def fonts(root=None) -> dict:
+    try:
+        key = id(root.tk) if root is not None else "default"
+    except Exception:
+        key = "default"
+    if key in _font_cache:
+        return _font_cache[key]
+    fam = _pick_family(root)
+    f = {
+        "base": tkfont.Font(root=root, family=fam, size=9),
+        "bold": tkfont.Font(root=root, family=fam, size=9, weight="bold"),
+        "small": tkfont.Font(root=root, family=fam, size=8),
+        "small_bold": tkfont.Font(root=root, family=fam, size=8, weight="bold"),
+        "tiny": tkfont.Font(root=root, family=fam, size=7),
+        "tiny_bold": tkfont.Font(root=root, family=fam, size=7, weight="bold"),
+        "button": tkfont.Font(root=root, family=fam, size=9, weight="bold"),
+        "button_primary": tkfont.Font(root=root, family=fam, size=9, weight="bold"),
+        "list": tkfont.Font(root=root, family=fam, size=8),
+        "list_bold": tkfont.Font(root=root, family=fam, size=8, weight="bold"),
+        "chip": tkfont.Font(root=root, family=fam, size=7, weight="bold"),
+        "heading": tkfont.Font(root=root, family=fam, size=7, weight="bold"),
+    }
+    _font_cache[key] = f
+    return f
+
+
+# ── tiny PNG encoder (RGBA) ─────────────────────────────────────────────
+def _png_bytes(width: int, height: int, rgba: bytearray) -> bytes:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    raw = bytearray()
+    stride = width * 4
+    for y in range(height):
+        raw.append(0)
+        raw.extend(rgba[y * stride:(y + 1) * stride])
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _photo_from_rgba(widget, width: int, height: int, rgba: bytearray) -> tk.PhotoImage:
+    data = base64.b64encode(_png_bytes(width, height, rgba))
+    return tk.PhotoImage(master=widget, data=data)
+
+
+def _rounded_coverage(px: float, py: float, x0: float, y0: float, x1: float, y1: float, radius: float) -> float:
+    """1px幅のアンチエイリアス用カバレッジ(0..1)。"""
+    cx = (x0 + x1) / 2.0
+    cy = (y0 + y1) / 2.0
+    hw = (x1 - x0) / 2.0
+    hh = (y1 - y0) / 2.0
+    dx = abs(px - cx) - (hw - radius)
+    dy = abs(py - cy) - (hh - radius)
+    ax = max(dx, 0.0)
+    ay = max(dy, 0.0)
+    d = math.hypot(ax, ay) + min(max(dx, dy), 0.0) - radius
+    # inside: d < 0
+    return max(0.0, min(1.0, 0.5 - d))
+
+
+def _over(acc, a, r, g, b, la):
+    """RGBA直交合成 (acc=[premR,premG,premB,A], 0..255/0..1)。"""
+    la = max(0.0, min(1.0, la))
+    if la <= 0:
+        return
+    acc[0] = r * la + acc[0] * (1.0 - la)
+    acc[1] = g * la + acc[1] * (1.0 - la)
+    acc[2] = b * la + acc[2] * (1.0 - la)
+    acc[3] = la + acc[3] * (1.0 - la)
+
+
+def _finalize_pixel(acc, cov):
+    a = acc[3] * cov
+    if a <= 0.0001:
+        return 0, 0, 0, 0
+    # acc RGB is premultiplied by its own alpha; coverage scales both equally
+    return (
+        int(max(0, min(255, acc[0] / acc[3]))),
+        int(max(0, min(255, acc[1] / acc[3]))),
+        int(max(0, min(255, acc[2] / acc[3]))),
+        int(max(0, min(255, a * 255))),
+    )
+
+
+def _make_glass_button_rgba(width: int, height: int, state: str, primary: bool) -> bytearray:
+    radius = 9.0 if height <= 31 else 10.0
+    if state == "disabled":
+        base = [(190, 220, 230, 0.14), (190, 220, 230, 0.14), (190, 220, 230, 0.14)]
+        gloss_a = 0.0
+        border_a = 0.26
+        shadow_a = 0.0
+        ring_a = 0.0
+    elif state == "pressed":
+        base = [(180, 232, 241, 0.38), (160, 220, 232, 0.32), (140, 208, 222, 0.26)] if primary else \
+               [(210, 238, 244, 0.30), (180, 224, 234, 0.26), (150, 208, 220, 0.20)]
+        gloss_a = 0.05
+        border_a = 0.36
+        shadow_a = 0.20
+        ring_a = 0.35
+    elif state == "hover":
+        base = [(206, 248, 255, 0.48), (176, 239, 250, 0.37), (144, 225, 239, 0.30)] if primary else \
+               [(230, 252, 255, 0.40), (204, 242, 250, 0.29), (178, 232, 242, 0.23)]
+        gloss_a = 0.28
+        border_a = 0.80
+        shadow_a = 0.12
+        ring_a = 0.45
+    else:  # normal
+        base = [(206, 248, 255, 0.42), (168, 235, 247, 0.30), (132, 219, 235, 0.24)] if primary else \
+               [(226, 250, 255, 0.34), (196, 238, 247, 0.22), (166, 226, 238, 0.16)]
+        gloss_a = 0.22
+        border_a = 0.58
+        shadow_a = 0.14
+        ring_a = 0.0
+
+    out = bytearray(width * height * 4)
+    for y in range(height):
+        fy = y / max(1, height - 1)
+        if fy < 0.55:
+            t = fy / 0.55
+            c0, c1 = base[0], base[1]
+        else:
+            t = (fy - 0.55) / 0.45
+            c0, c1 = base[1], base[2]
+        fr = c0[0] + (c1[0] - c0[0]) * t
+        fg = c0[1] + (c1[1] - c0[1]) * t
+        fb = c0[2] + (c1[2] - c0[2]) * t
+        fa = c0[3] + (c1[3] - c0[3]) * t
+        for x in range(width):
+            cov = _rounded_coverage(x + 0.5, y + 0.5, 0.5, 0.5, width - 0.5, height - 0.5, radius)
+            if cov <= 0:
+                continue
+            acc = [0.0, 0.0, 0.0, 0.0]
+            if ring_a > 0:
+                ring_cov = _rounded_coverage(x + 0.5, y + 0.5, 0.0, 0.0, width, height, radius + 0.5)
+                ring_inner = _rounded_coverage(x + 0.5, y + 0.5, 1.0, 1.0, width - 1.0, height - 1.0, max(1.0, radius - 1.0))
+                ring = max(0.0, ring_cov - ring_inner)
+                if ring > 0:
+                    _over(acc, 0, 72, 202, 222, ring_a * ring)
+            _over(acc, 0, fr, fg, fb, fa)
+            # subtle top gloss (top 44%)
+            if gloss_a > 0 and fy < 0.44:
+                gt = 1.0 - fy / 0.44
+                la = gloss_a * (0.55 + 0.45 * gt)
+                la *= max(0.0, min(1.0, (0.44 - fy) / 0.44 * 1.5))
+                _over(acc, 0, 255, 255, 255, la)
+            # bottom inner shadow
+            if shadow_a > 0 and y >= height - 4:
+                st = (y - (height - 4)) / 3.0
+                _over(acc, 0, 64, 112, 128, shadow_a * st * 0.8)
+            # border inside edge
+            inner_cov = _rounded_coverage(x + 0.5, y + 0.5, 1.4, 1.4, width - 1.4, height - 1.4, max(1.0, radius - 1.4))
+            border = max(0.0, cov - inner_cov)
+            if border > 0:
+                _over(acc, 0, 255, 255, 255, border_a * min(1.0, border))
+            r, g, b, a = _finalize_pixel(acc, cov)
+            i = (y * width + x) * 4
+            out[i:i + 4] = bytes((r, g, b, a))
+    return out
+
+
+def make_button_photo(widget, width: int, height: int, state: str, primary: bool) -> tk.PhotoImage:
+    rgba = _make_glass_button_rgba(width, height, state, primary)
+    return _photo_from_rgba(widget, width, height, rgba)
+
+
+def make_panel_photo(widget, width: int, height: int, radius: float, fill_hex: str, border_hex: str,
+                     highlight_hex: str = None) -> tk.PhotoImage:
+    def hexrgb(h):
+        h = h.lstrip("#")
+        return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+    fr, fg, fb = hexrgb(fill_hex)
+    br, bg_, bb = hexrgb(border_hex)
+    hr, hg, hb = hexrgb(highlight_hex) if highlight_hex else (fr, fg, fb)
+    out = bytearray(width * height * 4)
+    for y in range(height):
+        for x in range(width):
+            cov = _rounded_coverage(x + 0.5, y + 0.5, 0.5, 0.5, width - 0.5, height - 0.5, radius)
+            if cov <= 0:
+                continue
+            r, g, b = fr, fg, fb
+            if y < 2:
+                t = (1.0 - y / 2.0) * 0.35
+                r = int(fr + (hr - fr) * t)
+                g = int(fg + (hg - fg) * t)
+                b = int(fb + (hb - fb) * t)
+            inner = _rounded_coverage(x + 0.5, y + 0.5, 1.3, 1.3, width - 1.3, height - 1.3, max(1.0, radius - 1.3))
+            border = max(0.0, cov - inner)
+            if border > 0:
+                t = min(1.0, border)
+                r = int(r + (br - r) * t)
+                g = int(g + (bg_ - g) * t)
+                b = int(b + (bb - b) * t)
+            i = (y * width + x) * 4
+            out[i:i + 4] = bytes((r, g, b, int(cov * 255)))
+    return _photo_from_rgba(widget, width, height, out)
+
+
+# ── widgets ─────────────────────────────────────────────────────────────
+class GlassButton(tk.Canvas):
+    """角丸・半透明クリア素材のボタン。幅は文字列の実測値に応じて自動調整。"""
+
+    def __init__(self, parent, text: str, command=None, *, style: str = "normal",
+                 height: int = None, padx: int = 11, min_width: int = 0,
+                 surface: str = "panel", tooltip=None, font_key: str = None, **kwargs):
+        self._text = text
+        self._command = command
+        self._style = style or "normal"
+        self._height = height or (30 if self._style == "primary" else 28)
+        self._padx = padx
+        self._min_width = min_width
+        self._surface = surface
+        self._state = "normal"
+        self._hover = False
+        self._pressed = False
+        self._img = None
+        self._img_key = None
+        self._text_item = None
+        self._font = fonts(parent)[font_key or ("button_primary" if self._style == "primary" else "button")]
+        self._tooltip = None
+        self._width = self._calc_width()
+        c = colors()
+        super().__init__(parent, width=self._width, height=self._height,
+                         highlightthickness=0, bd=0, bg=c[self._surface], **kwargs)
+        super().configure(cursor="hand2")
+        self._bind_events()
+        if tooltip:
+            self._tooltip = Tooltip(self, tooltip)
+        subscribe(self._on_theme)
+        self._redraw()
+
+    def _calc_width(self) -> int:
+        return max(self._min_width, self._font.measure(self._text) + 2 * self._padx)
+
+    def _bind_events(self):
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<Configure>", self._on_configure)
+
+    def _on_theme(self):
+        try:
+            c = colors()
+            self.configure(bg=c[self._surface])
+            self._img_key = None
+            self._redraw()
+        except tk.TclError:
+            pass
+
+    def _on_configure(self, e=None):
+        if e is not None and e.width != self._width:
+            self._width = max(e.width, self._calc_width())
+            tk.Canvas.configure(self, width=self._width)
+            self._img_key = None
+            self._redraw()
+
+    def _visual_state(self):
+        if self._state == "disabled":
+            return "disabled"
+        if self._pressed:
+            return "pressed"
+        if self._hover:
+            return "hover"
+        return "normal"
+
+    def _redraw(self):
+        state = self._visual_state()
+        key = (self._width, self._height, state, self._style == "primary")
+        if key != self._img_key:
+            self._img = make_button_photo(self, self._width, self._height, state, self._style == "primary")
+            self._img_key = key
+        self.delete("all")
+        self.create_image(0, 0, anchor="nw", image=self._img)
+        c = colors()
+        fg = c["btn_text_disabled"] if self._state == "disabled" else c["btn_text"]
+        self._text_item = self.create_text(
+            self._width / 2.0, self._height / 2.0 + 0.5,
+            text=self._text, fill=fg, font=self._font, anchor="center",
+        )
+
+    def _on_enter(self, _e=None):
+        if self._state != "disabled":
+            self._hover = True
+            self._redraw()
+
+    def _on_leave(self, _e=None):
+        self._hover = False
+        self._pressed = False
+        self._redraw()
+
+    def _on_press(self, _e=None):
+        if self._state == "disabled":
+            return
+        self._pressed = True
+        self._redraw()
+
+    def _on_release(self, e=None):
+        if self._state == "disabled":
+            return
+        was = self._pressed
+        self._pressed = False
+        self._redraw()
+        if was and (e is None or self._inside(e.x, e.y)):
+            self.invoke()
+
+    def _inside(self, x, y):
+        return 0 <= x <= self._width and 0 <= y <= self._height
+
+    def invoke(self):
+        if self._state != "disabled" and self._command is not None:
+            self._command()
+
+    def config(self, **kwargs):
+        rewidth = False
+        redraw = False
+        if "text" in kwargs:
+            self._text = kwargs.pop("text")
+            rewidth = True
+            redraw = True
+        if "state" in kwargs:
+            self._state = kwargs.pop("state")
+            redraw = True
+        if "command" in kwargs:
+            self._command = kwargs.pop("command")
+        if "width" in kwargs:
+            self._width = int(kwargs.pop("width"))
+            super().config(width=self._width)
+            redraw = True
+        if "height" in kwargs:
+            self._height = int(kwargs.pop("height"))
+            super().config(height=self._height)
+            redraw = True
+        if kwargs:
+            super().config(**kwargs)
+        if rewidth:
+            self._width = self._calc_width()
+            super().config(width=self._width)
+        if redraw:
+            self._img_key = None
+            self._redraw()
+
+    configure = config
+
+    def cget(self, key):
+        if key == "text":
+            return self._text
+        if key == "state":
+            return self._state
+        return super().cget(key)
+
+
+class RoundedCard(tk.Frame):
+    """角丸パネル。背景Canvasの上に body フレームを重ねる。"""
+
+    def __init__(self, parent, *, padding: int = 7, radius: float = 15, **kwargs):
+        self.pad = padding
+        self.radius = radius
+        self._img = None
+        self._bg_item = None
+        self._last_key = None
+        c = colors()
+        super().__init__(parent, bg=c["bg"], highlightthickness=0, bd=0, **kwargs)
+        self._bg_canvas = tk.Canvas(self, highlightthickness=0, bd=0, bg=c["bg"])
+        self._bg_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        self.body = tk.Frame(self, bg=c["panel"])
+        self.body.pack(fill="both", expand=True, padx=padding, pady=padding)
+        self._bg_canvas.bind("<Configure>", self._on_configure)
+        subscribe(self._on_theme)
+
+    def _on_theme(self):
+        try:
+            c = colors()
+            self.configure(bg=c["bg"])
+            self._bg_canvas.configure(bg=c["bg"])
+            self.body.configure(bg=c["panel"])
+            self._last_key = None
+            self._redraw()
+        except tk.TclError:
+            pass
+
+    def _on_configure(self, e):
+        self._redraw(e.width, e.height)
+
+    def _redraw(self, w=None, h=None):
+        try:
+            cv = self._bg_canvas
+            w = int(w if w is not None else cv.winfo_width())
+            h = int(h if h is not None else cv.winfo_height())
+            if w <= 1 or h <= 1:
+                return
+            key = (w, h, current(), self.radius)
+            if key == self._last_key:
+                return
+            c = colors()
+            img = make_panel_photo(cv, w, h, self.radius, c["panel"], c["panel_border"], c["panel_highlight"])
+            self._img = img
+            self._last_key = key
+            if self._bg_item is None:
+                self._bg_item = cv.create_image(0, 0, anchor="nw", image=img)
+                cv.tag_lower(self._bg_item)
+            else:
+                cv.itemconfigure(self._bg_item, image=img)
+                cv.tag_lower(self._bg_item)
+        except tk.TclError:
+            pass
+
+
+class ThemedFrame(tk.Frame):
+    def __init__(self, parent, *, bg_key: str = "panel", **kwargs):
+        self._bg_key = bg_key
+        c = colors()
+        super().__init__(parent, bg=c[bg_key], **kwargs)
+        subscribe(self._on_theme)
+
+    def _on_theme(self):
+        try:
+            self.configure(bg=colors()[self._bg_key])
+        except tk.TclError:
+            pass
+
+
+class ThemedLabel(tk.Label):
+    def __init__(self, parent, *, fg_key: str = "text", bg_key: str = "panel", **kwargs):
+        self._fg_key = fg_key
+        self._bg_key = bg_key
+        c = colors()
+        super().__init__(parent, bg=c[bg_key], fg=c[fg_key], **kwargs)
+        subscribe(self._on_theme)
+
+    def _on_theme(self):
+        try:
+            c = colors()
+            self.configure(bg=c[self._bg_key], fg=c[self._fg_key])
+        except tk.TclError:
+            pass
+
+
+class Tooltip:
+    """ホバーで表示するテーマ対応ツールチップ。"""
+
+    def __init__(self, widget, text, delay: int = 400):
+        self.widget = widget
+        self.text = text
+        self.delay = delay
+        self._after_id = None
+        self._win = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<FocusIn>", self._schedule, add="+")
+        widget.bind("<FocusOut>", self._hide, add="+")
+        widget.bind("<Destroy>", self._hide, add="+")
+
+    def _schedule(self, _e=None):
+        self._cancel()
+        try:
+            self._after_id = self.widget.after(self.delay, self._show)
+        except tk.TclError:
+            pass
+
+    def _cancel(self):
+        if self._after_id is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+
+    def _show(self):
+        self._after_id = None
+        try:
+            txt = self.text() if callable(self.text) else self.text
+            if not txt or not self.widget.winfo_exists():
+                return
+            self._hide()
+            c = colors()
+            win = tk.Toplevel(self.widget)
+            win.withdraw()
+            win.overrideredirect(True)
+            try:
+                win.attributes("-topmost", True)
+            except tk.TclError:
+                pass
+            frame = tk.Frame(win, bg=c["tooltip_bg"], highlightthickness=1,
+                             highlightbackground=c["tooltip_border"], highlightcolor=c["tooltip_border"])
+            frame.pack()
+            lbl = tk.Label(frame, text=txt, bg=c["tooltip_bg"], fg=c["tooltip_text"],
+                           font=fonts(self.widget)["small"], justify="left", wraplength=280, padx=7, pady=4)
+            lbl.pack()
+            win.update_idletasks()
+            w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            x = self.widget.winfo_rootx() + 6
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 5
+            if x + w > sw - 6:
+                x = max(6, sw - w - 6)
+            if y + h > sh - 6:
+                y = max(6, self.widget.winfo_rooty() - h - 5)
+            win.geometry(f"+{int(x)}+{int(y)}")
+            win.deiconify()
+            self._win = win
+        except tk.TclError:
+            self._win = None
+
+    def _hide(self, _e=None):
+        self._cancel()
+        if self._win is not None:
+            try:
+                self._win.destroy()
+            except tk.TclError:
+                pass
+            self._win = None
+
+
+def apply_ttk_style(root=None):
+    """既存のttkウィジェット(DC設定画面・コンボボックス等)をテーマ配色へ揃える。"""
+    try:
+        style = ttk.Style(root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        c = colors()
+        f = fonts(root)
+        style.configure(".", background=c["bg"], foreground=c["text"], font=f["base"])
+        style.configure("TFrame", background=c["bg"])
+        style.configure("Panel.TFrame", background=c["panel"])
+        style.configure("Card.TFrame", background=c["card_inner"])
+        style.configure("TLabel", background=c["bg"], foreground=c["text"], font=f["base"])
+        style.configure("Panel.TLabel", background=c["panel"], foreground=c["text"], font=f["base"])
+        style.configure("Muted.TLabel", background=c["bg"], foreground=c["muted"], font=f["small"])
+        style.configure("PanelMuted.TLabel", background=c["panel"], foreground=c["muted"], font=f["small"])
+        style.configure("TLabelframe", background=c["panel"], foreground=c["text"],
+                        bordercolor=c["panel_border"], lightcolor=c["panel"], darkcolor=c["panel"],
+                        relief="solid", borderwidth=1, padding=6)
+        style.configure("TLabelframe.Label", background=c["panel"], foreground=c["table_head"], font=f["small_bold"])
+        style.configure("TButton", background=c["button_ttk_bg"], foreground=c["button_ttk_fg"],
+                        bordercolor=c["button_ttk_border"], lightcolor=c["button_ttk_bg"],
+                        darkcolor=c["button_ttk_bg"], focuscolor=c["accent"],
+                        relief="solid", borderwidth=1, padding=(8, 4), font=f["small"])
+        style.map("TButton",
+                  background=[("pressed", c["button_ttk_active"]), ("active", c["button_ttk_active"])],
+                  foreground=[("disabled", c["disabled_fg"])])
+        style.configure("TCombobox", fieldbackground=c["field_bg"], background=c["field_bg"],
+                        foreground=c["text"], arrowcolor=c["table_head"],
+                        bordercolor=c["field_border"], lightcolor=c["field_bg"], darkcolor=c["field_bg"],
+                        padding=(6, 3))
+        style.map("TCombobox",
+                  fieldbackground=[("readonly", c["field_bg"]), ("disabled", c["panel"])],
+                  foreground=[("readonly", c["text"]), ("disabled", c["dim"])],
+                  selectbackground=[("readonly", c["field_bg"])],
+                  selectforeground=[("readonly", c["text"])],
+                  arrowcolor=[("disabled", c["dim"])])
+        style.configure("TEntry", fieldbackground=c["field_bg"], foreground=c["text"],
+                        insertcolor=c["text"], bordercolor=c["field_border"],
+                        lightcolor=c["field_bg"], darkcolor=c["field_bg"], padding=(6, 4))
+        style.configure("TCheckbutton", background=c["panel"], foreground=c["text"], font=f["base"])
+        style.map("TCheckbutton", background=[("active", c["panel"])], foreground=[("disabled", c["dim"])])
+        style.configure("Treeview", background=c["tree_bg"], fieldbackground=c["tree_bg"],
+                        foreground=c["tree_fg"], bordercolor=c["panel_border"], rowheight=24, font=f["base"])
+        style.map("Treeview", background=[("selected", c["tree_sel_bg"])], foreground=[("selected", c["tree_sel_fg"])])
+        style.configure("Treeview.Heading", background=c["tree_head_bg"], foreground=c["tree_head_fg"],
+                        relief="flat", font=f["small_bold"], padding=(6, 4))
+        style.map("Treeview.Heading", background=[("active", c["tree_head_bg"])])
+        style.configure("TScrollbar", background=c["scroll_thumb"], troughcolor=c["scroll_trough"],
+                        bordercolor=c["scroll_trough"], arrowcolor=c["table_head"],
+                        darkcolor=c["scroll_thumb"], lightcolor=c["scroll_thumb"])
+        style.map("TScrollbar", background=[("active", c["table_head"])])
+        style.configure("TPanedwindow", background=c["bg"])
+        try:
+            style.configure("Horizontal.TProgressbar", background=c["accent"], troughcolor=c["field_bg"],
+                            bordercolor=c["field_border"], lightcolor=c["accent"], darkcolor=c["accent"],
+                            thickness=8)
+        except Exception:
+            pass
+        for key in ("*TCombobox*Listbox.background", "*TCombobox*Listbox.foreground",
+                    "*TCombobox*Listbox.selectBackground", "*TCombobox*Listbox.selectForeground",
+                    "*Listbox.background", "*Listbox.foreground",
+                    "*Listbox.selectBackground", "*Listbox.selectForeground"):
+            try:
+                root.option_clear(key) if hasattr(root, "option_clear") else None
+            except Exception:
+                pass
+        try:
+            root.option_add("*TCombobox*Listbox.background", c["field_bg"])
+            root.option_add("*TCombobox*Listbox.foreground", c["text"])
+            root.option_add("*TCombobox*Listbox.selectBackground", c["tree_sel_bg"])
+            root.option_add("*TCombobox*Listbox.selectForeground", c["tree_sel_fg"])
+            root.option_add("*Listbox.background", c["field_bg"])
+            root.option_add("*Listbox.foreground", c["text"])
+            root.option_add("*Listbox.selectBackground", c["tree_sel_bg"])
+            root.option_add("*Listbox.selectForeground", c["tree_sel_fg"])
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def apply_root_theme(root):
+    try:
+        root.configure(bg=colors()["bg"])
+    except tk.TclError:
+        pass
+    apply_ttk_style(root)
