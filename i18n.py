@@ -220,7 +220,7 @@ _STRINGS = {
     "start_btn": {"ja": "開始", "en": "Start"},
     "stop_btn": {"ja": "停止", "en": "Stop"},
     "not_attached": {"ja": "停止中（「開始」を押してください）", "en": "Stopped (press Start)"},
-    "profile_label": {"ja": "選択中DC:", "en": "Selected DC:"},
+    "selected_dc_label": {"ja": "選択中DC:", "en": "Selected DC:"},
     "hide_count_dash": {"ja": "非表示対象: - 件", "en": "Hidden items: -"},
     "hide_count_value": {"ja": "非表示対象: {count} 件", "en": "Hidden items: {count}"},
     "open_dc_settings_btn": {"ja": "DC設定", "en": "DC Settings"},
@@ -286,6 +286,10 @@ _STRINGS = {
     "pid_selected": {
         "ja": "クリックしたウィンドウから PID={pid} ({name}) を選択しました。",
         "en": "Selected PID={pid} ({name}) from the clicked window.",
+    },
+    "pid_pinned": {
+        "ja": "{entry} にPIDを固定しました",
+        "en": "Pinned PID to {entry}",
     },
     "cannot_start_while_picking": {
         "ja": "PID選択中は開始できません。クリックして選択を完了するか、Escでキャンセルしてください。",

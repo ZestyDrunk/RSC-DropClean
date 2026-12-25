@@ -195,8 +195,8 @@ def fonts(root=None) -> dict:
         "small_bold": tkfont.Font(root=root, family=fam, size=8, weight="bold"),
         "tiny": tkfont.Font(root=root, family=fam, size=7),
         "tiny_bold": tkfont.Font(root=root, family=fam, size=7, weight="bold"),
-        "button": tkfont.Font(root=root, family=fam, size=9, weight="normal"),
-        "button_primary": tkfont.Font(root=root, family=fam, size=9, weight="normal"),
+        "button": tkfont.Font(root=root, family=fam, size=8, weight="normal"),
+        "button_primary": tkfont.Font(root=root, family=fam, size=8, weight="bold"),
         "list": tkfont.Font(root=root, family=fam, size=8),
         "list_bold": tkfont.Font(root=root, family=fam, size=8, weight="bold"),
         "chip": tkfont.Font(root=root, family=fam, size=7, weight="bold"),
@@ -547,7 +547,7 @@ class GlassButton(tk.Canvas):
         self._text = text
         self._command = command
         self._style = style or "normal"
-        self._height = height or (30 if self._style == "primary" else 28)
+        self._height = height or 28
         self._padx = padx
         self._min_width = min_width
         self._surface = surface
@@ -776,6 +776,108 @@ class RoundedCard(tk.Frame):
             self._flush_configure()
             return
         # リサイズ中は角丸PNG生成が重いため、操作が落ち着いてから1回だけ再生成する
+        if self._cfg_after is not None:
+            try:
+                self.after_cancel(self._cfg_after)
+            except tk.TclError:
+                pass
+        try:
+            self._cfg_after = self.after(60, self._flush_configure)
+        except tk.TclError:
+            self._cfg_after = None
+
+    def _flush_configure(self):
+        self._cfg_after = None
+        size = self._pending_size
+        if size is None:
+            return
+        self._pending_size = None
+        try:
+            self._redraw(size[0], size[1])
+        except tk.TclError:
+            pass
+
+    def _redraw(self, w=None, h=None):
+        try:
+            cv = self._bg_canvas
+            w = int(w if w is not None else cv.winfo_width())
+            h = int(h if h is not None else cv.winfo_height())
+            if w <= 1 or h <= 1:
+                return
+            key = (w, h, current(), self.radius)
+            if key == self._last_key:
+                return
+            c = colors()
+            img = make_panel_photo(cv, w, h, self.radius, c["panel"], c["panel_border"], c["panel_highlight"])
+            self._img = img
+            self._last_key = key
+            if self._bg_item is None:
+                self._bg_item = cv.create_image(0, 0, anchor="nw", image=img)
+                cv.tag_lower(self._bg_item)
+            else:
+                cv.itemconfigure(self._bg_item, image=img)
+                cv.tag_lower(self._bg_item)
+        except tk.TclError:
+            pass
+
+
+class GroupCard(tk.Frame):
+    """エリア見出しを枠線の左上に重ねる角丸カード(ttk.LabelFrameの代替)。
+
+    見出しラベルの背景はウィンドウ背景(bg)に合わせ、枠線を切る形で重ねる。
+    タイトル帯が全幅で飛び出す従来のLabelFrameと違い、枠内はpanel色で統一される。
+    """
+
+    def __init__(self, parent, title: str, *, padding: int = 7, radius: float = 8, **kwargs):
+        self._title_text = title
+        self.pad = padding
+        self.radius = radius
+        self._title_font = fonts(parent)["small_bold"]
+        self._title_h = max(16, int(self._title_font.metrics("linespace")) + 2)
+        self._inset = self._title_h // 2
+        self._img = None
+        self._bg_item = None
+        self._last_key = None
+        self._cfg_after = None
+        self._pending_size = None
+        self._configured_once = False
+        c = colors()
+        super().__init__(parent, bg=c["bg"], highlightthickness=0, bd=0, **kwargs)
+        self._inner = tk.Frame(self, bg=c["bg"])
+        self._inner.pack(fill="both", expand=True, pady=(self._inset, 0))
+        self._bg_canvas = tk.Canvas(self._inner, highlightthickness=0, bd=0, bg=c["bg"])
+        self._bg_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        self.body = tk.Frame(self._inner, bg=c["panel"])
+        # 上余白は見出しラベルの下半分(枠内へのはみ出し分)+2pxを確保して本文と重ねない
+        self.body.pack(fill="both", expand=True, padx=padding,
+                       pady=(self._title_h - self._inset + 2, padding))
+        self.title_label = tk.Label(
+            self, text=title, bg=c["bg"], fg=c["table_head"], font=self._title_font,
+            padx=4, pady=0, bd=0, highlightthickness=0, anchor="w",
+        )
+        self.title_label.place(x=14, y=0, height=self._title_h)
+        self._bg_canvas.bind("<Configure>", self._on_configure)
+        subscribe(self._on_theme)
+
+    def _on_theme(self):
+        try:
+            c = colors()
+            self.configure(bg=c["bg"])
+            self._inner.configure(bg=c["bg"])
+            self._bg_canvas.configure(bg=c["bg"])
+            self.body.configure(bg=c["panel"])
+            self.title_label.configure(bg=c["bg"], fg=c["table_head"])
+            self._last_key = None
+            self._redraw()
+        except tk.TclError:
+            pass
+
+    def _on_configure(self, e):
+        self._pending_size = (e.width, e.height)
+        if not self._configured_once:
+            self._configured_once = True
+            self._flush_configure()
+            return
         if self._cfg_after is not None:
             try:
                 self.after_cancel(self._cfg_after)

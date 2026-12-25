@@ -164,13 +164,13 @@ class DCSettingApp:
         pad = 8
 
         # パネル1: プロファイル選択
-        frame1 = ttk.LabelFrame(self.root, text=i18n.t("current_dc_frame"))
-        frame1.pack(fill="x", padx=pad, pady=(pad, 4))
+        frame1 = ui_theme.GroupCard(self.root, i18n.t("current_dc_frame"))
+        frame1.pack(fill="x", padx=pad, pady=(pad - 4, 2))
 
-        ttk.Label(frame1, text=i18n.t("profile_label")).pack(side="left", padx=(8, 4), pady=8)
+        ttk.Label(frame1.body, text=i18n.t("profile_label"), style="Panel.TLabel").pack(side="left", padx=(1, 4))
         self.profile_var = tk.StringVar()
-        self.profile_combo = ttk.Combobox(frame1, textvariable=self.profile_var, state="readonly", width=30)
-        self.profile_combo.pack(side="left", padx=4, pady=8)
+        self.profile_combo = ttk.Combobox(frame1.body, textvariable=self.profile_var, state="readonly", width=30)
+        self.profile_combo.pack(side="left", padx=4)
         self.profile_combo.bind("<<ComboboxSelected>>", self._on_profile_selected)
 
         ui_theme.ThemedLabel(
@@ -182,19 +182,19 @@ class DCSettingApp:
         ).pack(fill="x", padx=pad)
 
         # パネル2: カテゴリ + 検索
-        frame2 = ttk.LabelFrame(self.root, text=i18n.t("filter_frame"))
+        frame2 = ui_theme.GroupCard(self.root, i18n.t("filter_frame"))
         frame2.pack(fill="x", padx=pad, pady=4)
 
-        row2 = ttk.Frame(frame2)
-        row2.pack(fill="x", padx=8, pady=8)
+        row2 = ttk.Frame(frame2.body, style="Panel.TFrame")
+        row2.pack(fill="x")
 
-        ttk.Label(row2, text=i18n.t("category_label")).pack(side="left")
+        ttk.Label(row2, text=i18n.t("category_label"), style="Panel.TLabel").pack(side="left")
         self.category_var = tk.StringVar()
         self.category_combo = ttk.Combobox(row2, textvariable=self.category_var, state="readonly", width=20)
         self.category_combo.pack(side="left", padx=(4, 16))
         self.category_combo.bind("<<ComboboxSelected>>", self._on_category_selected)
 
-        ttk.Label(row2, text=i18n.t("search_label")).pack(side="left")
+        ttk.Label(row2, text=i18n.t("search_label"), style="Panel.TLabel").pack(side="left")
         self.search_var = tk.StringVar()
         self.search_entry = ttk.Entry(row2, textvariable=self.search_var, width=30)
         self.search_entry.pack(side="left", padx=4)
@@ -204,10 +204,10 @@ class DCSettingApp:
         self.search_entry.bind("<FocusOut>", self._on_search_entry_focus_out)
 
         # パネル3: 一括切り替え(汎用のみ。特殊ボタン類は実装しない)
-        frame3 = ttk.LabelFrame(self.root, text=i18n.t("bulk_frame"))
+        frame3 = ui_theme.GroupCard(self.root, i18n.t("bulk_frame"))
         frame3.pack(fill="x", padx=pad, pady=4)
-        row3 = ttk.Frame(frame3)
-        row3.pack(fill="x", padx=8, pady=8)
+        row3 = ttk.Frame(frame3.body, style="Panel.TFrame")
+        row3.pack(fill="x")
 
         for text, cmd in (
             (i18n.t("bulk_on_display"), lambda: self._bulk_set(True, only_display=True)),
@@ -215,8 +215,8 @@ class DCSettingApp:
             (i18n.t("bulk_on_all"), lambda: self._bulk_set(True, only_display=False)),
             (i18n.t("bulk_off_all"), lambda: self._bulk_set(False, only_display=False)),
         ):
-            ui_theme.GlassButton(row3, text, cmd, height=26, padx=8,
-                                 surface="panel", font_key="small_bold").pack(side="left", padx=3)
+            ui_theme.GlassButton(row3, text, cmd, height=28, padx=10,
+                                 surface="panel", font_key="small").pack(side="left", padx=(0, 6))
 
         ui_theme.ThemedLabel(
             self.root,

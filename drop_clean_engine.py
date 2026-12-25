@@ -76,7 +76,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.25"
+APP_VERSION = "1.0.26"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -906,6 +906,7 @@ POLL_INTERVAL_ATTACHED = 0.05  # アタッチ中、全スロット走査後の�
 
 VK_LBUTTON = 0x01
 PID_PICKER_POLL_MS = 50  # settings_dialog.cpp の PollMouseClick と同じ間隔
+PID_PINNED_NOTICE_MS = 3000  # 画面クリックでPID固定した時のメッセージ表示時間(ミリ秒)
 
 
 class WindowPicker:
@@ -1623,6 +1624,7 @@ class DropCleanEngineGUI:
         self._pid_picker_active = False
         self._pid_picker_last_state = False
         self._pid_picker_after_id = None
+        self._pid_pinned_after_id = None
 
         self._settings_win = None  # 設定画面(Toplevel)。同時に複数開かないよう保持しておく
         self._modal_click_last_state = False  # 本体クリック検知(エッジ判定)用
@@ -1715,12 +1717,12 @@ class DropCleanEngineGUI:
         self.process_combo.pack(side="left", fill="x", expand=True, padx=(0, 4))
         self.refresh_btn = ui_theme.GlassButton(
             row, i18n.t("refresh_btn"), self._refresh_processes,
-            height=26, padx=8, surface="panel", font_key="small_bold",
+            height=28, padx=10, surface="panel", font_key="small",
         )
-        self.refresh_btn.pack(side="left", padx=(0, 3))
+        self.refresh_btn.pack(side="left", padx=(0, 4))
         self.pick_pid_btn = ui_theme.GlassButton(
             row, i18n.t("pick_pid_btn"), self._on_pick_pid_click,
-            height=26, padx=8, surface="panel", font_key="small_bold",
+            height=28, padx=10, surface="panel", font_key="small",
             tooltip=lambda: i18n.t("pick_pid_tooltip"),
         )
         self.pick_pid_btn.pack(side="left")
@@ -1731,53 +1733,54 @@ class DropCleanEngineGUI:
         row = self.card_ctrl.body
         self.start_btn = ui_theme.GlassButton(
             row, i18n.t("start_btn"), self._on_start, style="primary",
-            height=30, padx=13, surface="panel", font_key="button_primary",
+            height=28, padx=10, surface="panel", font_key="button_primary",
         )
         self.start_btn.pack(side="left")
         self.stop_btn = ui_theme.GlassButton(
             row, i18n.t("stop_btn"), self._on_stop, style="normal",
-            height=28, padx=11, surface="panel", font_key="button",
+            height=28, padx=10, surface="panel", font_key="small",
         )
         self.stop_btn.config(state="disabled")
-        self.stop_btn.pack(side="left", padx=(5, 0))
+        self.stop_btn.pack(side="left", padx=(6, 0))
         self.status_var = tk.StringVar(value=i18n.t("not_attached"))
         self.status_label = tk.Label(row, textvariable=self.status_var, bg=c["panel"],
-                                     fg=c["muted"], font=f["small_bold"], anchor="w")
+                                     fg=c["muted"], font=f["small"], anchor="w")
         self.status_label.pack(side="left", padx=(8, 0))
 
-        # プロファイル・非表示件数・テーマ・DC設定
-        frame_info = ui_theme.ThemedFrame(self.root, bg_key="bg")
-        frame_info.pack(fill="x", padx=pad + 2, pady=(3, 2))
-        ui_theme.ThemedLabel(frame_info, text=i18n.t("profile_label"), fg_key="text",
-                             bg_key="bg", font=f["small_bold"]).pack(side="left")
+        # 選択中DC・非表示件数・テーマ・DC設定
+        self.card_profile = ui_theme.RoundedCard(self.root, padding=7)
+        self.card_profile.pack(fill="x", padx=pad, pady=3)
+        frame_info = self.card_profile.body
+        ui_theme.ThemedLabel(frame_info, text=i18n.t("selected_dc_label"), fg_key="text",
+                             bg_key="panel", font=f["small_bold"]).pack(side="left")
         self.profile_badge = ui_theme.FlatBadge(
-            frame_info, "-", height=21, radius=3, padx=8, surface="bg", font_key="small_bold",
+            frame_info, "-", height=21, radius=3, padx=8, surface="panel", font_key="small_bold",
         )
         self.profile_badge.pack(side="left", padx=(4, 0))
         self.hide_count_var = tk.StringVar(value=i18n.t("hide_count_dash"))
         ui_theme.ThemedLabel(frame_info, textvariable=self.hide_count_var, fg_key="muted",
-                             bg_key="bg", font=f["small"]).pack(side="left", padx=(10, 0))
+                             bg_key="panel", font=f["small"]).pack(side="left", padx=(10, 0))
         self.dc_settings_btn = ui_theme.GlassButton(
             frame_info, i18n.t("open_dc_settings_btn"), self._open_settings,
-            height=25, padx=8, surface="bg", font_key="small_bold",
+            height=28, padx=10, surface="panel", font_key="small",
         )
         self.dc_settings_btn.pack(side="right")
         self.theme_btn = ui_theme.GlassButton(
             frame_info, "", self._toggle_theme,
-            height=25, padx=6, min_width=25, surface="bg", font_key="small_bold",
+            height=28, padx=0, min_width=28, surface="panel", font_key="small",
             icon=self._theme_icon(),
             tooltip=lambda: i18n.t("theme_to_light") if ui_theme.current() == "dark" else i18n.t("theme_to_dark"),
         )
-        self.theme_btn.pack(side="right", padx=(0, 4))
+        self.theme_btn.pack(side="right", padx=(0, 6))
 
-        # ドロップリスト開閉ボタン
+        # ドロップリスト開閉ボタン(通常ボタンサイズ・左寄せ)
         self._log_expanded = False
         self._expanded_height = None
         self.log_toggle_btn = ui_theme.GlassButton(
             self.root, self._log_toggle_text(), self._toggle_log,
-            height=29, padx=11, surface="bg", font_key="small_bold",
+            height=28, padx=10, surface="bg", font_key="small",
         )
-        self.log_toggle_btn.pack(fill="x", padx=pad, pady=(2, 0))
+        self.log_toggle_btn.pack(anchor="w", padx=pad + 1, pady=(3, 0))
 
         # 展開パネル(ドロップリスト)
         self.list_card = ui_theme.RoundedCard(self.root, padding=7)
@@ -1869,6 +1872,7 @@ class DropCleanEngineGUI:
             self._log(i18n.t("cannot_pick_while_monitoring"))
             return
 
+        self._cancel_pid_pinned_notice()
         self._pid_picker_active = True
         self._pid_picker_last_state = False
         self.pick_pid_btn.config(text=i18n.t("pick_pid_waiting_btn"))
@@ -1936,6 +1940,31 @@ class DropCleanEngineGUI:
         if PROCESS_NAME_FILTER not in name:
             self._log(i18n.t("process_name_warning", name=name, filter=PROCESS_NAME_FILTER))
         self._log(i18n.t("pid_selected", pid=pid, name=name))
+        self._show_pid_pinned_notice(entry)
+
+    def _cancel_pid_pinned_notice(self):
+        if self._pid_pinned_after_id is not None:
+            try:
+                self.root.after_cancel(self._pid_pinned_after_id)
+            except tk.TclError:
+                pass
+            self._pid_pinned_after_id = None
+
+    def _show_pid_pinned_notice(self, entry: str):
+        self._cancel_pid_pinned_notice()
+        self._set_status(i18n.t("pid_pinned", entry=entry), self.COLOR_NOTICE, bold=True)
+        self._pid_pinned_after_id = self.root.after(
+            PID_PINNED_NOTICE_MS, self._expire_pid_pinned_notice
+        )
+
+    def _expire_pid_pinned_notice(self):
+        self._pid_pinned_after_id = None
+        # 3秒経過前に「開始」やピッカー操作で状態が変わっていたら上書きしない
+        if self._status_kind != self.COLOR_NOTICE:
+            return
+        if self._pid_picker_active or (self.worker_thread is not None and self.worker_thread.is_alive()):
+            return
+        self._set_status(i18n.t("not_attached"), self.COLOR_IDLE)
 
     # ── 開始/停止 ──
     def _on_start(self):
@@ -1945,6 +1974,7 @@ class DropCleanEngineGUI:
             self._log(i18n.t("cannot_start_while_picking"))
             return
 
+        self._cancel_pid_pinned_notice()
         pid = self._get_selected_pid()
         if pid is None:
             self._log(i18n.t("no_process_selected"))
@@ -1961,6 +1991,7 @@ class DropCleanEngineGUI:
         self.worker_thread.start()
 
     def _on_stop(self):
+        self._cancel_pid_pinned_notice()
         self.stop_event.set()
         self.stop_btn.config(state="disabled")
         self._set_status(i18n.t("stopping"), self.COLOR_BUSY)
@@ -2169,6 +2200,7 @@ class DropCleanEngineGUI:
         except tk.TclError:
             pass
 
+        self._cancel_pid_pinned_notice()
         self._stop_pid_picker()
         self.stop_event.set()
         self.root.after(200, self.root.destroy)
@@ -2546,9 +2578,9 @@ class DropCleanEngineGUI:
             win.destroy()
 
         ui_theme.GlassButton(btn_row, i18n.t("update_cancel_btn"), on_cancel,
-                             height=28, padx=13, surface="bg", font_key="small_bold").pack(side="left", padx=4)
+                             height=28, padx=13, surface="bg", font_key="small").pack(side="left", padx=4)
         ui_theme.GlassButton(btn_row, i18n.t("update_ok_btn"), on_ok, style="primary",
-                             height=29, padx=15, surface="bg", font_key="small_bold").pack(side="left", padx=4)
+                             height=28, padx=13, surface="bg").pack(side="left", padx=4)
         win.protocol("WM_DELETE_WINDOW", on_cancel)
         win.bind("<Escape>", lambda _e: on_cancel())
         self._center_update_window(win)
@@ -2596,7 +2628,7 @@ class DropCleanEngineGUI:
                 self._update_cancel_event.set()
 
         ui_theme.GlassButton(btn_row, i18n.t("update_progress_cancel_btn"), cancel,
-                             height=28, padx=13, surface="bg", font_key="small_bold").pack()
+                             height=28, padx=13, surface="bg", font_key="small").pack()
         win.protocol("WM_DELETE_WINDOW", cancel)
         self._update_progress_win = win
         self._center_update_window(win)
@@ -2927,6 +2959,7 @@ class DropCleanEngineGUI:
         messagebox.showerror(i18n.t("update_error_title"), msg, parent=self.root)
 
     def _on_worker_stopped(self):
+        self._cancel_pid_pinned_notice()
         self.start_btn.config(state="normal")
         self.stop_btn.config(state="disabled")
         self.process_combo.config(state="readonly")
@@ -2941,6 +2974,7 @@ class DropCleanEngineGUI:
     COLOR_IDLE = "idle"
     COLOR_BUSY = "busy"
     COLOR_RUNNING = "running"
+    COLOR_NOTICE = "notice"
 
     def _set_status(self, text: str, color: str = COLOR_IDLE, bold: bool = False):
         self.status_var.set(text)
@@ -2952,10 +2986,12 @@ class DropCleanEngineGUI:
             kind = "busy"
         elif kind in ("running", "#0057d8"):
             kind = "running"
+        elif kind == "notice":
+            kind = "notice"
         else:
             kind = "idle"
         c = ui_theme.colors()
-        fg = {"idle": c["muted"], "busy": c["gold"], "running": c["status"]}[kind]
+        fg = {"idle": c["muted"], "busy": c["gold"], "running": c["status"], "notice": c["accent"]}[kind]
         try:
             self.status_label.config(
                 bg=c["panel"], fg=fg,
