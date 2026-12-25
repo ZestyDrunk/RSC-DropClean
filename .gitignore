@@ -11,6 +11,7 @@ DC.dat
 settings.json
 行商/
 実行/
+run/
 
 # updater staging / backup
 *.update
