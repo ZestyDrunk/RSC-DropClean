@@ -152,8 +152,8 @@ _STRINGS = {
     "current_dc_frame": {"ja": "選択中DC", "en": "Selected DC"},
     "profile_label": {"ja": "プロファイル:", "en": "Profile:"},
     "dc_auto_apply_info": {
-        "ja": "設定変更は自動的に同階層の DC.dat に反映されます",
-        "en": "Changes are automatically written to DC.dat in this folder",
+        "ja": "設定変更は即時反映され、自動保存されます",
+        "en": "Changes are applied immediately and saved automatically.",
     },
     "filter_frame": {"ja": "絞り込み", "en": "Filter"},
     "category_label": {"ja": "カテゴリ:", "en": "Category:"},
