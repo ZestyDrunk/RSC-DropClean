@@ -75,7 +75,8 @@ class CategoryEntry:
 
 
 class DCSettingApp:
-    def __init__(self, root: tk.Tk, on_profile_changed=None, on_dc_saved=None):
+    def __init__(self, root: tk.Tk, on_profile_changed=None, on_dc_saved=None,
+                 ordered_items=None, names_map=None):
         """
         root: このダイアログの親コンテナ。tk.Tk() 単体起動時はTkそのもの、
               本体アプリに統合される場合は tk.Toplevel が渡される想定。
@@ -88,6 +89,10 @@ class DCSettingApp:
               コールバック。プロファイル切替を伴わない「中身の変更」を本体側へ
               伝えるためのもの(これが無いと、本体側の「開始」を押していない間、
               チェックボックス変更が一切通知されなくなる)。
+        ordered_items: 本体が起動時に読み込んだ item.dat の出現順リスト。
+              渡された場合は item.dat を再復号・再パースしない。
+        names_map: 本体が読み込んだ special_itemNames.lua の ID→表示名辞書。
+              渡された場合は lua を再読み込みしない。
         """
         self.root = root
         self.base_dir = get_base_dir()
@@ -107,6 +112,8 @@ class DCSettingApp:
 
         self.dc_manager = DCManager(self.base_dir)
         self.item_loader = ItemDatLoader(self.settings.red_stone_dat_path or None)
+        self._preloaded_items = ordered_items
+        self._preloaded_names_map = names_map
 
         self.block_items: list[ItemInfo] = []
         self.dc_bytes = bytearray()
@@ -250,11 +257,14 @@ class DCSettingApp:
         self._load_jp_names()
         self.dc_manager.ensure_dc_root_exists()
 
-        try:
-            self.block_items = self.item_loader.get_all_blocks_ordered()
-        except FileNotFoundError:
-            messagebox.showerror(i18n.t("error_title"), i18n.t("item_dat_not_found"))
-            self.block_items = []
+        if self._preloaded_items is not None:
+            self.block_items = list(self._preloaded_items)
+        else:
+            try:
+                self.block_items = self.item_loader.get_all_blocks_ordered()
+            except FileNotFoundError:
+                messagebox.showerror(i18n.t("error_title"), i18n.t("item_dat_not_found"))
+                self.block_items = []
 
         profiles = self.dc_manager.get_profiles()
         if not profiles:
@@ -275,8 +285,11 @@ class DCSettingApp:
 
     def _load_jp_names(self):
         """Luaファイル(lang/jp または lang/en の special_itemNames.lua)からアイテムの表示名を読み込む。"""
-        base_dir = resolve_redstone_base_dir(self.item_loader)
-        raw_map = load_special_item_names(base_dir, i18n.get_language())
+        if self._preloaded_names_map is not None:
+            raw_map = self._preloaded_names_map
+        else:
+            base_dir = resolve_redstone_base_dir(self.item_loader)
+            raw_map = load_special_item_names(base_dir, i18n.get_language())
 
         # 5C問題（ダメ文字）対策でファイル側に付加されたバックスラッシュ(\)を表示用に除去
         dame_moji = "ソЫ噂浬欺圭構蚕十申曾箪貼能表暴予禄兔喀媾彌拿杤歃濬畚秉綵臀藹觸軆鐔饅鷭"
