@@ -76,7 +76,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.24"
+APP_VERSION = "1.0.25"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -1748,9 +1748,12 @@ class DropCleanEngineGUI:
         # プロファイル・非表示件数・テーマ・DC設定
         frame_info = ui_theme.ThemedFrame(self.root, bg_key="bg")
         frame_info.pack(fill="x", padx=pad + 2, pady=(3, 2))
-        self.profile_var = tk.StringVar(value=i18n.t("profile_label_dash"))
-        ui_theme.ThemedLabel(frame_info, textvariable=self.profile_var, fg_key="muted",
-                             bg_key="bg", font=f["small"]).pack(side="left")
+        ui_theme.ThemedLabel(frame_info, text=i18n.t("profile_label"), fg_key="text",
+                             bg_key="bg", font=f["small_bold"]).pack(side="left")
+        self.profile_badge = ui_theme.FlatBadge(
+            frame_info, "-", height=21, radius=3, padx=8, surface="bg", font_key="small_bold",
+        )
+        self.profile_badge.pack(side="left", padx=(4, 0))
         self.hide_count_var = tk.StringVar(value=i18n.t("hide_count_dash"))
         ui_theme.ThemedLabel(frame_info, textvariable=self.hide_count_var, fg_key="muted",
                              bg_key="bg", font=f["small"]).pack(side="left", padx=(10, 0))
@@ -2192,7 +2195,7 @@ class DropCleanEngineGUI:
 
     def _update_profile_label(self):
         name = self.core.current_profile or "-"
-        self.profile_var.set(i18n.t("profile_label_value", name=name))
+        self.profile_badge.set_text(name)
 
     # ── 設定画面(内部Toplevel)からのプロファイル変更通知 ──
     def _on_profile_changed_from_settings(self, profile_name: str):

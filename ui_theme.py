@@ -821,6 +821,67 @@ class RoundedCard(tk.Frame):
             pass
 
 
+class FlatBadge(tk.Canvas):
+    """押せない情報表示用の角丸フラットバッジ（反転チップ）。光沢・影なし。"""
+
+    def __init__(self, parent, text: str = "", *, height: int = 21, radius: float = 3,
+                 padx: int = 8, surface: str = "bg", font_key: str = "small_bold", **kwargs):
+        self._text = text or "-"
+        self._height = height
+        self._radius = radius
+        self._padx = padx
+        self._surface = surface
+        self._font = fonts(parent)[font_key]
+        self._img = None
+        self._img_key = None
+        self._width = self._calc_width()
+        c = colors()
+        super().__init__(parent, width=self._width, height=self._height,
+                         highlightthickness=0, bd=0, bg=c[self._surface], **kwargs)
+        subscribe(self._on_theme)
+        self._redraw()
+
+    def _calc_width(self) -> int:
+        return max(self._height, self._font.measure(self._text) + 2 * self._padx)
+
+    def _palette(self):
+        if current() == "dark":
+            return "#b9ccd9", "#96abba", "#08202d"
+        return "#476a80", "#3a5a6e", "#ffffff"
+
+    def _on_theme(self):
+        try:
+            self.configure(bg=colors()[self._surface])
+            self._img_key = None
+            self._redraw()
+        except tk.TclError:
+            pass
+
+    def set_text(self, text: str):
+        self._text = text or "-"
+        w = self._calc_width()
+        if w != self._width:
+            self._width = w
+            tk.Canvas.configure(self, width=w)
+            self._img_key = None
+        self._redraw()
+
+    def _redraw(self):
+        try:
+            fill, border, fg = self._palette()
+            key = (self._width, self._height, current())
+            if key != self._img_key:
+                self._img = make_panel_photo(self, self._width, self._height, self._radius,
+                                             fill, border, fill)
+                self._img_key = key
+            self.delete("all")
+            self.create_image(0, 0, anchor="nw", image=self._img)
+            self.create_text(self._width / 2.0, self._height / 2.0 + 0.5,
+                             text=self._text, fill=fg, font=self._font, anchor="center")
+        except tk.TclError:
+            pass
+
+
 class ThemedFrame(tk.Frame):
     def __init__(self, parent, *, bg_key: str = "panel", **kwargs):
         self._bg_key = bg_key
