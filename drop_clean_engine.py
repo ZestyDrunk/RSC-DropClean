@@ -75,7 +75,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.17"
+APP_VERSION = "1.0.18"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -1194,18 +1194,28 @@ class DropListView(tk.Frame):
                 return
             time_x = 10
             item_x = 60
-            opt_x = 180
+            # 最小幅(キャンバス幅401px)では従来の上限を維持し、
+            # ウィンドウを広げた分をアイテム名列とオプション列へ配分する。
+            extra = max(0, w - 401)
+            item_max = 112 + int(extra * 0.45)
+            opt_x = item_x + item_max + 8
+            opt_char_limit = self.OPT_MAX_CHARS + int(extra / 20)
             right_x = w - 5
-            item_max = opt_x - item_x - 8
+            max_line_w = max(40, right_x - opt_x)
+            cb = getattr(self, "on_columns_changed", None)
+            if cb is not None:
+                try:
+                    cb(opt_x)
+                except Exception:
+                    pass
             y = 3
             for i, row in enumerate(self.rows):
                 y1 = y
                 item_text = self._fit_text(f["list_bold"], str(row.get("item", "")), item_max)
                 opts = [str(o) for o in (row.get("options") or []) if str(o)]
                 chip_specs = []
-                max_line_w = max(40, right_x - opt_x)
                 for opt in opts:
-                    shown = opt if len(opt) <= self.OPT_MAX_CHARS else opt[:self.OPT_MAX_CHARS] + "…"
+                    shown = opt if len(opt) <= opt_char_limit else opt[:opt_char_limit] + "…"
                     text = self._fit_text(f["chip"], shown, max(24, max_line_w - 10))
                     cw = max(22, f["chip"].measure(text) + 10)
                     chip_specs.append((text, cw))
@@ -1677,6 +1687,15 @@ class DropCleanEngineGUI:
             self.root.after(800, self._start_update_check)
         self.root.after(100, self._poll_update_queue)
 
+    def _on_drop_columns_changed(self, opt_x):
+        lbl = getattr(self, "_drops_header_opt", None)
+        if lbl is None:
+            return
+        try:
+            lbl.place_configure(x=opt_x)
+        except tk.TclError:
+            pass
+
     # ── UI構築 ──
     def _build_ui(self):
         pad = 8
@@ -1792,8 +1811,10 @@ class DropCleanEngineGUI:
         lbl_opt = ui_theme.ThemedLabel(header, text=i18n.t("col_opt"), fg_key="table_head",
                                        bg_key="panel", font=f["tiny_bold"])
         lbl_opt.place(x=180, rely=0.5, anchor="w")
+        self._drops_header_opt = lbl_opt
 
         self.drop_list = DropListView(self._drops_view, height=148)
+        self.drop_list.on_columns_changed = self._on_drop_columns_changed
         self.drop_list.pack(fill="x")
 
         self._log_view = ui_theme.ThemedFrame(body, bg_key="panel")
