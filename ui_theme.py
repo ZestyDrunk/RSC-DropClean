@@ -531,6 +531,26 @@ def make_button_photo(widget, width: int, height: int, state: str, primary: bool
     return _photo_from_rgba(widget, width, height, rgba)
 
 
+def _panel_pixel(x, y, width, height, radius, fr, fg, fb, br, bg_, bb, hr, hg, hb):
+    cov = _rounded_coverage(x + 0.5, y + 0.5, 0.5, 0.5, width - 0.5, height - 0.5, radius)
+    if cov <= 0:
+        return 0, 0, 0, 0
+    r, g, b = fr, fg, fb
+    if y < 2:
+        t = (1.0 - y / 2.0) * 0.35
+        r = int(fr + (hr - fr) * t)
+        g = int(fg + (hg - fg) * t)
+        b = int(fb + (hb - fb) * t)
+    inner = _rounded_coverage(x + 0.5, y + 0.5, 1.3, 1.3, width - 1.3, height - 1.3, max(1.0, radius - 1.3))
+    border = max(0.0, cov - inner)
+    if border > 0:
+        t = min(1.0, border)
+        r = int(r + (br - r) * t)
+        g = int(g + (bg_ - g) * t)
+        b = int(b + (bb - b) * t)
+    return r, g, b, int(cov * 255)
+
+
 def make_panel_photo(widget, width: int, height: int, radius: float, fill_hex: str, border_hex: str,
                      highlight_hex: str = None) -> tk.PhotoImage:
     def hexrgb(h):
@@ -541,26 +561,26 @@ def make_panel_photo(widget, width: int, height: int, radius: float, fill_hex: s
     br, bg_, bb = hexrgb(border_hex)
     hr, hg, hb = hexrgb(highlight_hex) if highlight_hex else (fr, fg, fb)
     out = bytearray(width * height * 4)
+    stride = width * 4
+    # 内部は単色で一括塗りし、枠・角・上端ハイライトの画素だけ精密計算する
+    base_row = bytes((fr, fg, fb, 255)) * width
+    corner = int(math.ceil(radius)) + 6
     for y in range(height):
-        for x in range(width):
-            cov = _rounded_coverage(x + 0.5, y + 0.5, 0.5, 0.5, width - 0.5, height - 0.5, radius)
-            if cov <= 0:
-                continue
-            r, g, b = fr, fg, fb
-            if y < 2:
-                t = (1.0 - y / 2.0) * 0.35
-                r = int(fr + (hr - fr) * t)
-                g = int(fg + (hg - fg) * t)
-                b = int(fb + (hb - fb) * t)
-            inner = _rounded_coverage(x + 0.5, y + 0.5, 1.3, 1.3, width - 1.3, height - 1.3, max(1.0, radius - 1.3))
-            border = max(0.0, cov - inner)
-            if border > 0:
-                t = min(1.0, border)
-                r = int(r + (br - r) * t)
-                g = int(g + (bg_ - g) * t)
-                b = int(b + (bb - b) * t)
-            i = (y * width + x) * 4
-            out[i:i + 4] = bytes((r, g, b, int(cov * 255)))
+        row_start = y * stride
+        out[row_start:row_start + stride] = base_row
+        if y < 2 or y >= height - 2:
+            xs = range(width)
+        elif (y < corner) or (y >= height - corner):
+            xs = list(range(0, min(corner, width))) + list(range(max(corner, width - corner), width))
+        else:
+            xs = list(range(0, min(2, width))) + list(range(max(2, width - 2), width))
+        for x in xs:
+            r, g, b, a = _panel_pixel(x, y, width, height, radius, fr, fg, fb, br, bg_, bb, hr, hg, hb)
+            i = row_start + x * 4
+            out[i] = r
+            out[i + 1] = g
+            out[i + 2] = b
+            out[i + 3] = a
     return _photo_from_rgba(widget, width, height, out)
 
 
@@ -741,7 +761,7 @@ class GlassButton(tk.Canvas):
             self._width = self._calc_width()
             super().config(width=self._width)
         if redraw:
-            self._img_key = None
+            # 幅・高さ・状態・テーマが同じなら _redraw 側のキー判定で画像を再利用する
             self._redraw()
 
     configure = config
