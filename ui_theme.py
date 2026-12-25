@@ -165,7 +165,16 @@ def _pick_family(root) -> str:
         fams = set(tkfont.families(root))
     except Exception:
         fams = set()
-    for name in ("Yu Gothic UI", "Meiryo UI", "Segoe UI", "Arial"):
+    try:
+        import i18n
+        lang = i18n.get_language()
+    except Exception:
+        lang = "ja"
+    if lang == "en":
+        candidates = ("Segoe UI", "Yu Gothic UI", "Meiryo UI", "Arial")
+    else:
+        candidates = ("Meiryo", "メイリオ", "Meiryo UI", "Yu Gothic UI", "Segoe UI", "Arial")
+    for name in candidates:
         if name in fams:
             return name
     return "TkDefaultFont"
@@ -186,8 +195,8 @@ def fonts(root=None) -> dict:
         "small_bold": tkfont.Font(root=root, family=fam, size=8, weight="bold"),
         "tiny": tkfont.Font(root=root, family=fam, size=7),
         "tiny_bold": tkfont.Font(root=root, family=fam, size=7, weight="bold"),
-        "button": tkfont.Font(root=root, family=fam, size=9, weight="bold"),
-        "button_primary": tkfont.Font(root=root, family=fam, size=9, weight="bold"),
+        "button": tkfont.Font(root=root, family=fam, size=9, weight="normal"),
+        "button_primary": tkfont.Font(root=root, family=fam, size=9, weight="normal"),
         "list": tkfont.Font(root=root, family=fam, size=8),
         "list_bold": tkfont.Font(root=root, family=fam, size=8, weight="bold"),
         "chip": tkfont.Font(root=root, family=fam, size=7, weight="bold"),
@@ -575,7 +584,13 @@ class GlassButton(tk.Canvas):
         self._img = None
         self._img_key = None
         self._text_item = None
-        self._font = fonts(parent)[font_key or ("button_primary" if self._style == "primary" else "button")]
+        _font_key = font_key or ("button_primary" if self._style == "primary" else "button")
+        # ボタン文字は太字にしない（small_bold/tiny_bold 指定のボタンも通常ウェイトへ）
+        if _font_key == "small_bold":
+            _font_key = "small"
+        elif _font_key == "tiny_bold":
+            _font_key = "tiny"
+        self._font = fonts(parent)[_font_key]
         self._tooltip = None
         self._width = self._calc_width()
         c = colors()
