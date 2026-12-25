@@ -208,7 +208,7 @@ _STRINGS = {
     },
 
     # drop_clean_engine.py
-    "engine_title": {"ja": "ドロップクリーン 本体", "en": "Drop Clean"},
+    "engine_title": {"ja": "RSC ドロップクリーン", "en": "RSC Drop Clean"},
     "target_process_frame": {"ja": "対象プロセス", "en": "Target Process"},
     "refresh_btn": {"ja": "更新", "en": "Refresh"},
     "pick_pid_btn": {"ja": "ゲーム画面をクリックして選択", "en": "Click game window to select"},

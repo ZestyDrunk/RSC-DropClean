@@ -633,7 +633,7 @@ class EngineCore:
 class DropCleanEngineGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title(f"{i18n.t('engine_title')} v{APP_VERSION}")
+        self.root.title(f"{i18n.t('engine_title')} V{APP_VERSION}")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.core = EngineCore()
