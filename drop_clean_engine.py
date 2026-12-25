@@ -76,7 +76,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.22"
+APP_VERSION = "1.0.23"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -1760,8 +1760,9 @@ class DropCleanEngineGUI:
         )
         self.dc_settings_btn.pack(side="right")
         self.theme_btn = ui_theme.GlassButton(
-            frame_info, self._theme_icon(), self._toggle_theme,
+            frame_info, "", self._toggle_theme,
             height=25, padx=6, min_width=25, surface="bg", font_key="small_bold",
+            icon=self._theme_icon(),
             tooltip=lambda: i18n.t("theme_to_light") if ui_theme.current() == "dark" else i18n.t("theme_to_dark"),
         )
         self.theme_btn.pack(side="right", padx=(0, 4))
@@ -1799,7 +1800,7 @@ class DropCleanEngineGUI:
         self.drop_list.pack(fill="x")
 
     def _theme_icon(self) -> str:
-        return "☾" if ui_theme.current() == "dark" else "☀"
+        return "moon" if ui_theme.current() == "dark" else "sun"
 
     def _apply_theme(self):
         try:
@@ -1809,7 +1810,7 @@ class DropCleanEngineGUI:
             if hasattr(self, "status_label"):
                 self._set_status(self.status_var.get(), self._status_kind)
             if hasattr(self, "theme_btn"):
-                self.theme_btn.config(text=self._theme_icon())
+                self.theme_btn.config(icon=self._theme_icon())
         except tk.TclError:
             pass
 

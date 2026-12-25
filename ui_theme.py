@@ -482,12 +482,68 @@ def make_panel_photo(widget, width: int, height: int, radius: float, fill_hex: s
 
 
 # ── widgets ─────────────────────────────────────────────────────────────
+def _crescent_polygon(cx, cy, R, r, dx, dy, seg=14):
+    """2円の交差から三日月形（外円の外側部分＋内円の内側部分）の頂点列を作る。"""
+    d = math.hypot(dx, dy)
+    a = (R * R - r * r + d * d) / (2 * d)
+    h = math.sqrt(max(0.0, R * R - a * a))
+    ux, uy = dx / d, dy / d
+    px, py = ux * a, uy * a
+    i1 = (px - uy * h, py + ux * h)
+    i2 = (px + uy * h, py - ux * h)
+    two_pi = 2 * math.pi
+
+    def norm(v):
+        return v % two_pi
+
+    def arc_angles(start, end, via):
+        s = norm(start)
+        e = norm(end)
+        v = norm(via)
+        d1 = (e - s) % two_pi
+        if ((v - s) % two_pi) <= d1:
+            return [s + d1 * i / seg for i in range(seg + 1)]
+        d2 = two_pi - d1
+        return [s - d2 * i / seg for i in range(seg + 1)]
+
+    t1 = math.atan2(i1[1], i1[0])
+    t2 = math.atan2(i2[1], i2[0])
+    outer = [(cx + R * math.cos(t), cy + R * math.sin(t))
+             for t in arc_angles(t1, t2, math.atan2(-dy, -dx))]
+    f1 = math.atan2(i1[1] - dy, i1[0] - dx)
+    f2 = math.atan2(i2[1] - dy, i2[0] - dx)
+    inner = [(cx + dx + r * math.cos(t), cy + dy + r * math.sin(t))
+             for t in arc_angles(f2, f1, math.atan2(-dy, -dx))]
+    return outer + inner
+
+
+def _draw_button_icon(cv, icon: str, cx: float, cy: float, fg: str):
+    if icon == "sun":
+        rr = 7.25
+        cc = rr * 0.48
+        cv.create_oval(cx - cc, cy - cc, cx + cc, cy + cc, fill=fg, outline="")
+        for i in range(8):
+            ang = i * math.pi / 4.0
+            x1 = cx + math.cos(ang) * rr * 0.72
+            y1 = cy + math.sin(ang) * rr * 0.72
+            x2 = cx + math.cos(ang) * rr
+            y2 = cy + math.sin(ang) * rr
+            cv.create_line(x1, y1, x2, y2, fill=fg, width=1.75, capstyle="round")
+    elif icon == "moon":
+        pts = _crescent_polygon(cx + 0.6, cy + 0.4, 6.7, 6.7 * 0.86, 6.7 * 0.52, -6.7 * 0.26)
+        flat = []
+        for x, y in pts:
+            flat.extend((x, y))
+        cv.create_polygon(flat, fill=fg, outline="")
+
+
 class GlassButton(tk.Canvas):
     """角丸・半透明クリア素材のボタン。幅は文字列の実測値に応じて自動調整。"""
 
     def __init__(self, parent, text: str, command=None, *, style: str = "normal",
                  height: int = None, padx: int = 11, min_width: int = 0,
-                 surface: str = "panel", tooltip=None, font_key: str = None, **kwargs):
+                 surface: str = "panel", tooltip=None, font_key: str = None,
+                 icon: str = None, **kwargs):
         self._text = text
         self._command = command
         self._style = style or "normal"
@@ -495,6 +551,7 @@ class GlassButton(tk.Canvas):
         self._padx = padx
         self._min_width = min_width
         self._surface = surface
+        self._icon = icon
         self._state = "normal"
         self._hover = False
         self._pressed = False
@@ -595,10 +652,14 @@ class GlassButton(tk.Canvas):
         self.create_image(0, 0, anchor="nw", image=self._img)
         c = colors()
         fg = c["btn_text_disabled"] if self._state == "disabled" else c["btn_text"]
-        self._text_item = self.create_text(
-            self._width / 2.0, self._height / 2.0 + 0.5,
-            text=self._text, fill=fg, font=self._font, anchor="center",
-        )
+        if self._icon:
+            _draw_button_icon(self, self._icon, self._width / 2.0, self._height / 2.0, fg)
+            self._text_item = None
+        else:
+            self._text_item = self.create_text(
+                self._width / 2.0, self._height / 2.0 + 0.5,
+                text=self._text, fill=fg, font=self._font, anchor="center",
+            )
 
     def _on_enter(self, _e=None):
         if self._state != "disabled":
@@ -642,6 +703,9 @@ class GlassButton(tk.Canvas):
         if "state" in kwargs:
             self._state = kwargs.pop("state")
             redraw = True
+        if "icon" in kwargs:
+            self._icon = kwargs.pop("icon")
+            redraw = True
         if "command" in kwargs:
             self._command = kwargs.pop("command")
         if "width" in kwargs:
@@ -668,6 +732,8 @@ class GlassButton(tk.Canvas):
             return self._text
         if key == "state":
             return self._state
+        if key == "icon":
+            return self._icon
         return super().cget(key)
 
 
