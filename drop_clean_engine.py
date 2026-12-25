@@ -75,7 +75,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.14"
+APP_VERSION = "1.0.15"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -1050,6 +1050,7 @@ class DropListView(tk.Frame):
     ROW_H = 26
     ROW_GAP = 2
     OPT_LINE_H = 16
+    OPT_MAX_CHARS = 8
     MAX_ROWS = 500
 
     def __init__(self, parent, height: int = 148):
@@ -1204,7 +1205,8 @@ class DropListView(tk.Frame):
                 chip_specs = []
                 max_line_w = max(40, right_x - opt_x)
                 for opt in opts:
-                    text = self._fit_text(f["chip"], opt, max(24, max_line_w - 10))
+                    shown = opt if len(opt) <= self.OPT_MAX_CHARS else opt[:self.OPT_MAX_CHARS] + "…"
+                    text = self._fit_text(f["chip"], shown, max(24, max_line_w - 10))
                     cw = max(22, f["chip"].measure(text) + 10)
                     chip_specs.append((text, cw))
                 opt_lines = []
