@@ -75,7 +75,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.18"
+APP_VERSION = "1.0.19"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -1612,7 +1612,6 @@ class DropCleanEngineGUI:
         ui_theme.apply_root_theme(root)
         self._status_kind = "idle"
         self.drop_rows = []
-        self._expanded_view = "drops"
         ui_theme.subscribe(self._apply_theme)
         self.log_queue: "queue.Queue" = queue.Queue()
         self.stop_event = threading.Event()
@@ -1775,29 +1774,9 @@ class DropCleanEngineGUI:
         )
         self.log_toggle_btn.pack(fill="x", padx=pad, pady=(2, 0))
 
-        # 展開パネル(ドロップリスト / システムログ)
+        # 展開パネル(ドロップリスト)
         self.list_card = ui_theme.RoundedCard(self.root, padding=7)
         body = self.list_card.body
-        head = ui_theme.ThemedFrame(body, bg_key="panel")
-        head.pack(fill="x", padx=1, pady=(0, 4))
-        title_box = ui_theme.ThemedFrame(head, bg_key="panel")
-        title_box.pack(side="left", fill="x", expand=True)
-        self.list_title_label = ui_theme.ThemedLabel(
-            title_box, text=i18n.t("drop_list_title"), fg_key="text_strong",
-            bg_key="panel", font=f["bold"], anchor="w",
-        )
-        self.list_title_label.pack(anchor="w")
-        self.list_sub_label = ui_theme.ThemedLabel(
-            title_box, text=i18n.t("drop_list_sub"), fg_key="dim",
-            bg_key="panel", font=f["tiny"], anchor="w",
-        )
-        self.list_sub_label.pack(anchor="w")
-        self.view_btn = ui_theme.GlassButton(
-            head, i18n.t("view_log_btn"), self._toggle_expanded_view,
-            height=22, padx=7, surface="panel", font_key="tiny_bold",
-        )
-        self.view_btn.pack(side="right")
-
         self._drops_view = ui_theme.ThemedFrame(body, bg_key="panel")
         header = ui_theme.ThemedFrame(self._drops_view, bg_key="panel", height=16)
         header.pack(fill="x", padx=2, pady=(0, 2))
@@ -1815,19 +1794,8 @@ class DropCleanEngineGUI:
 
         self.drop_list = DropListView(self._drops_view, height=148)
         self.drop_list.on_columns_changed = self._on_drop_columns_changed
-        self.drop_list.pack(fill="x")
-
-        self._log_view = ui_theme.ThemedFrame(body, bg_key="panel")
-        self.log_text = tk.Text(
-            self._log_view, height=9, width=1, state="disabled", wrap="word",
-            bg=c["list_bg"], fg=c["text"], insertbackground=c["text"], relief="flat",
-            bd=0, highlightthickness=0, font=f["small"], padx=4, pady=3,
-        )
-        self.log_vsb = SlimScrollbar(self._log_view, self.log_text.yview, surface="panel", width=6)
-        self.log_text.configure(yscrollcommand=self.log_vsb.set)
-        self.log_text.pack(side="left", fill="both", expand=True)
-        self.log_vsb.pack(side="right", fill="y", padx=(3, 0))
         self._drops_view.pack(fill="x")
+        self.drop_list.pack(fill="x")
 
     def _theme_icon(self) -> str:
         return "☾" if ui_theme.current() == "dark" else "☀"
@@ -1839,9 +1807,6 @@ class DropCleanEngineGUI:
             ui_theme.apply_ttk_style(self.root)
             if hasattr(self, "status_label"):
                 self._set_status(self.status_var.get(), self._status_kind)
-            if hasattr(self, "log_text"):
-                self.log_text.configure(bg=c["list_bg"], fg=c["text"], insertbackground=c["text"],
-                                        selectbackground=c["row_selected"], selectforeground=c["text_strong"])
             if hasattr(self, "theme_btn"):
                 self.theme_btn.config(text=self._theme_icon())
         except tk.TclError:
@@ -1858,12 +1823,6 @@ class DropCleanEngineGUI:
     def _toggle_log(self):
         self._log_expanded = not self._log_expanded
         if self._log_expanded:
-            if self._expanded_view == "log":
-                self._drops_view.pack_forget()
-                self._log_view.pack(fill="both", expand=True)
-            else:
-                self._log_view.pack_forget()
-                self._drops_view.pack(fill="x")
             self.list_card.pack(fill="both", expand=True, padx=self._pad, pady=(4, self._pad))
             self.root.update_idletasks()
         else:
@@ -1872,22 +1831,6 @@ class DropCleanEngineGUI:
             self.root.update_idletasks()
             self.root.geometry("")
         self.log_toggle_btn.config(text=self._log_toggle_text())
-
-    def _toggle_expanded_view(self):
-        if self._expanded_view == "drops":
-            self._expanded_view = "log"
-            self._drops_view.pack_forget()
-            self._log_view.pack(fill="both", expand=True)
-            self.list_title_label.config(text=i18n.t("log_frame"))
-            self.list_sub_label.config(text="")
-            self.view_btn.config(text=i18n.t("view_drops_btn"))
-        else:
-            self._expanded_view = "drops"
-            self._log_view.pack_forget()
-            self._drops_view.pack(fill="x")
-            self.list_title_label.config(text=i18n.t("drop_list_title"))
-            self.list_sub_label.config(text=i18n.t("drop_list_sub"))
-            self.view_btn.config(text=i18n.t("view_log_btn"))
 
     # ── プロセス一覧 ──
     def _refresh_processes(self):
@@ -2979,15 +2922,9 @@ class DropCleanEngineGUI:
         self._set_status(i18n.t("not_attached"), self.COLOR_IDLE)
         self.attached_pid = None
 
-    # ── ログ出力 ──
+    # ── ログ出力(ログ欄UIは撤去済みのため何もしない) ──
     def _log(self, msg: str):
-        try:
-            self.log_text.config(state="normal")
-            self.log_text.insert("end", f"{time.strftime('%H:%M:%S')}  {msg}\n")
-            self.log_text.see("end")
-            self.log_text.config(state="disabled")
-        except tk.TclError:
-            pass
+        pass
 
     # ── ステータス表示(状態が一目で分かるよう色/太字を切り替える) ──
     COLOR_IDLE = "idle"
