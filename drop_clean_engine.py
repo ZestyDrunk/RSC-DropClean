@@ -1579,7 +1579,14 @@ class DropCleanEngineGUI:
             self._update_apply_failed(i18n.t("update_apply_failed_rename_new"))
             return
         try:
-            subprocess.Popen([exe], cwd=base)
+            # windowed EXE(コンソール無し)からの起動でも標準ハンドル不足で失敗しないよう明示的にNULへ
+            subprocess.Popen(
+                [exe],
+                cwd=base,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         except Exception as e:
             try:
                 if os.path.isfile(exe):
