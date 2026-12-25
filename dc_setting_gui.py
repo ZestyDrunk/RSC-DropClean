@@ -75,8 +75,8 @@ class CategoryEntry:
 
 
 class DCSettingApp:
-    def __init__(self, root: tk.Tk, on_profile_changed=None, on_dc_saved=None,
-                 ordered_items=None, names_map=None):
+    def __init__(self, root: tk.Tk, on_profile_changed=None, on_dc_saved=None, *,
+                 ordered_items: list[ItemInfo], names_map: dict):
         """
         root: このダイアログの親コンテナ。tk.Tk() 単体起動時はTkそのもの、
               本体アプリに統合される場合は tk.Toplevel が渡される想定。
@@ -89,10 +89,8 @@ class DCSettingApp:
               コールバック。プロファイル切替を伴わない「中身の変更」を本体側へ
               伝えるためのもの(これが無いと、本体側の「開始」を押していない間、
               チェックボックス変更が一切通知されなくなる)。
-        ordered_items: 本体が起動時に読み込んだ item.dat の出現順リスト。
-              渡された場合は item.dat を再復号・再パースしない。
-        names_map: 本体が読み込んだ special_itemNames.lua の ID→表示名辞書。
-              渡された場合は lua を再読み込みしない。
+        ordered_items: 本体が起動時に読み込んだ item.dat の出現順リスト(必須)。
+        names_map: 本体が読み込んだ special_itemNames.lua の ID→表示名辞書(必須)。
         """
         self.root = root
         self.base_dir = get_base_dir()
@@ -111,11 +109,33 @@ class DCSettingApp:
         self.on_dc_saved = on_dc_saved
 
         self.dc_manager = DCManager(self.base_dir)
-        self.item_loader = ItemDatLoader(self.settings.red_stone_dat_path or None)
-        self._preloaded_items = ordered_items
-        self._preloaded_names_map = names_map
-
-        self.block_items: list[ItemInfo] = []
+        if ordered_items is None:
+            raise ValueError(
+                "DCSettingApp: ordered_items が渡されていません。"
+                "EngineCore.load_item_list() の読み込み結果 (list[ItemInfo]) を渡してください。"
+            )
+        if names_map is None:
+            raise ValueError(
+                "DCSettingApp: names_map が渡されていません。"
+                "EngineCore.names_map (special_itemNames.lua の ID→表示名辞書) を渡してください。"
+            )
+        if not isinstance(ordered_items, (list, tuple)):
+            raise TypeError(
+                f"DCSettingApp: ordered_items の型が不正です: "
+                f"{type(ordered_items).__name__} (list[ItemInfo] を渡してください)"
+            )
+        if not isinstance(names_map, dict):
+            raise TypeError(
+                f"DCSettingApp: names_map の型が不正です: "
+                f"{type(names_map).__name__} (dict[int, str] を渡してください)"
+            )
+        if len(ordered_items) == 0:
+            raise ValueError(
+                "DCSettingApp: ordered_items が空です。item.dat の読み込みに失敗しているか、"
+                "アイテムが1件もありません。アプリ起動時の item.dat 読み込み結果を確認してください。"
+            )
+        self.block_items: list[ItemInfo] = list(ordered_items)
+        self._names_map: dict = names_map
         self.dc_bytes = bytearray()
         self.display_indices: list[int] = []
         self.categories: list[CategoryEntry] = []
@@ -256,15 +276,7 @@ class DCSettingApp:
     def _init_load(self):
         self._load_jp_names()
         self.dc_manager.ensure_dc_root_exists()
-
-        if self._preloaded_items is not None:
-            self.block_items = list(self._preloaded_items)
-        else:
-            try:
-                self.block_items = self.item_loader.get_all_blocks_ordered()
-            except FileNotFoundError:
-                messagebox.showerror(i18n.t("error_title"), i18n.t("item_dat_not_found"))
-                self.block_items = []
+        # block_items は __init__ で必須受け取り済み（ここでの item.dat 再読み込みは行わない）
 
         profiles = self.dc_manager.get_profiles()
         if not profiles:
@@ -284,12 +296,8 @@ class DCSettingApp:
             self._load_profile(current, notify=False)
 
     def _load_jp_names(self):
-        """Luaファイル(lang/jp または lang/en の special_itemNames.lua)からアイテムの表示名を読み込む。"""
-        if self._preloaded_names_map is not None:
-            raw_map = self._preloaded_names_map
-        else:
-            base_dir = resolve_redstone_base_dir(self.item_loader)
-            raw_map = load_special_item_names(base_dir, i18n.get_language())
+        """渡された special_itemNames.lua 辞書からアイテムの表示名を読み込む。"""
+        raw_map = self._names_map
 
         # 5C問題（ダメ文字）対策でファイル側に付加されたバックスラッシュ(\)を表示用に除去
         dame_moji = "ソЫ噂浬欺圭構蚕十申曾箪貼能表暴予禄兔喀媾彌拿杤歃濬畚秉綵臀藹觸軆鐔饅鷭"
@@ -636,9 +644,14 @@ def main():
     settings = AppSettings(get_base_dir())
     i18n.set_language(settings.language or "ja")
     ui_theme.set_theme(settings.theme)
+    # 単体起動では item.dat と lua を明示的に読み込んでから渡す（暗黙フォールバックなし）
+    item_loader = ItemDatLoader(settings.red_stone_dat_path or None)
+    ordered_items = item_loader.get_all_blocks_ordered()
+    base_dir = resolve_redstone_base_dir(item_loader)
+    names_map = load_special_item_names(base_dir, i18n.get_language())
     root = tk.Tk()
     root.configure(bg=ui_theme.colors()["bg"])
-    app = DCSettingApp(root)
+    app = DCSettingApp(root, ordered_items=ordered_items, names_map=names_map)
     root.mainloop()
 
 

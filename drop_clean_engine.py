@@ -51,6 +51,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import traceback
 from tkinter import ttk, messagebox
 from typing import List, Optional
 import urllib.request
@@ -75,7 +76,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.21"
+APP_VERSION = "1.0.22"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -1980,13 +1981,17 @@ class DropCleanEngineGUI:
                 self._settings_win,
                 on_profile_changed=self._on_profile_changed_from_settings,
                 on_dc_saved=self._on_dc_saved_from_settings,
-                ordered_items=(self.core.ordered_items or None),
-                names_map=(self.core.names_map or None),
+                ordered_items=self.core.ordered_items,
+                names_map=self.core.names_map,
             )
         except Exception as e:
-            self._settings_win.destroy()
+            detail = f"{type(e).__name__}: {e}\n\n{traceback.format_exc()}"
+            try:
+                self._settings_win.destroy()
+            except tk.TclError:
+                pass
             self._settings_win = None
-            messagebox.showerror(i18n.t("error_title"), i18n.t("settings_open_failed", err=e))
+            messagebox.showerror(i18n.t("error_title"), i18n.t("settings_open_failed", err=detail))
             return
 
         self._center_settings_window(self._settings_win)

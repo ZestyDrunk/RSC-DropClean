@@ -244,106 +244,6 @@ def _rounded_coverage(px: float, py: float, x0: float, y0: float, x1: float, y1:
     return max(0.0, min(1.0, 0.5 - d))
 
 
-def _over(acc, a, r, g, b, la):
-    """RGBA直交合成 (acc=[premR,premG,premB,A], 0..255/0..1)。"""
-    la = max(0.0, min(1.0, la))
-    if la <= 0:
-        return
-    acc[0] = r * la + acc[0] * (1.0 - la)
-    acc[1] = g * la + acc[1] * (1.0 - la)
-    acc[2] = b * la + acc[2] * (1.0 - la)
-    acc[3] = la + acc[3] * (1.0 - la)
-
-
-def _finalize_pixel(acc, cov):
-    a = acc[3] * cov
-    if a <= 0.0001:
-        return 0, 0, 0, 0
-    # acc RGB is premultiplied by its own alpha; coverage scales both equally
-    return (
-        int(max(0, min(255, acc[0] / acc[3]))),
-        int(max(0, min(255, acc[1] / acc[3]))),
-        int(max(0, min(255, acc[2] / acc[3]))),
-        int(max(0, min(255, a * 255))),
-    )
-
-
-def _make_glass_button_rgba(width: int, height: int, state: str, primary: bool) -> bytearray:
-    radius = 5.0
-    if state == "disabled":
-        base = [(190, 220, 230, 0.14), (190, 220, 230, 0.14), (190, 220, 230, 0.14)]
-        gloss_a = 0.0
-        border_a = 0.26
-        shadow_a = 0.0
-        ring_a = 0.0
-    elif state == "pressed":
-        base = [(180, 232, 241, 0.38), (160, 220, 232, 0.32), (140, 208, 222, 0.26)] if primary else \
-               [(210, 238, 244, 0.30), (180, 224, 234, 0.26), (150, 208, 220, 0.20)]
-        gloss_a = 0.05
-        border_a = 0.36
-        shadow_a = 0.20
-        ring_a = 0.35
-    elif state == "hover":
-        base = [(206, 248, 255, 0.48), (176, 239, 250, 0.37), (144, 225, 239, 0.30)] if primary else \
-               [(230, 252, 255, 0.40), (204, 242, 250, 0.29), (178, 232, 242, 0.23)]
-        gloss_a = 0.28
-        border_a = 0.80
-        shadow_a = 0.12
-        ring_a = 0.45
-    else:  # normal
-        base = [(206, 248, 255, 0.42), (168, 235, 247, 0.30), (132, 219, 235, 0.24)] if primary else \
-               [(226, 250, 255, 0.34), (196, 238, 247, 0.22), (166, 226, 238, 0.16)]
-        gloss_a = 0.22
-        border_a = 0.58
-        shadow_a = 0.14
-        ring_a = 0.0
-
-    out = bytearray(width * height * 4)
-    for y in range(height):
-        fy = y / max(1, height - 1)
-        if fy < 0.55:
-            t = fy / 0.55
-            c0, c1 = base[0], base[1]
-        else:
-            t = (fy - 0.55) / 0.45
-            c0, c1 = base[1], base[2]
-        fr = c0[0] + (c1[0] - c0[0]) * t
-        fg = c0[1] + (c1[1] - c0[1]) * t
-        fb = c0[2] + (c1[2] - c0[2]) * t
-        fa = c0[3] + (c1[3] - c0[3]) * t
-        for x in range(width):
-            cov = _rounded_coverage(x + 0.5, y + 0.5, 0.5, 0.5, width - 0.5, height - 0.5, radius)
-            if cov <= 0:
-                continue
-            acc = [0.0, 0.0, 0.0, 0.0]
-            if ring_a > 0:
-                ring_cov = _rounded_coverage(x + 0.5, y + 0.5, 0.0, 0.0, width, height, radius + 0.5)
-                ring_inner = _rounded_coverage(x + 0.5, y + 0.5, 1.0, 1.0, width - 1.0, height - 1.0, max(1.0, radius - 1.0))
-                ring = max(0.0, ring_cov - ring_inner)
-                if ring > 0:
-                    _over(acc, 0, 72, 202, 222, ring_a * ring)
-            _over(acc, 0, fr, fg, fb, fa)
-            # subtle top gloss (top 44%)
-            if gloss_a > 0 and fy < 0.44:
-                gt = 1.0 - fy / 0.44
-                la = gloss_a * (0.55 + 0.45 * gt)
-                la *= max(0.0, min(1.0, (0.44 - fy) / 0.44 * 1.5))
-                _over(acc, 0, 255, 255, 255, la)
-            # bottom inner shadow
-            if shadow_a > 0 and y >= height - 4:
-                st = (y - (height - 4)) / 3.0
-                _over(acc, 0, 64, 112, 128, shadow_a * st * 0.8)
-            # border inside edge
-            inner_cov = _rounded_coverage(x + 0.5, y + 0.5, 1.4, 1.4, width - 1.4, height - 1.4, max(1.0, radius - 1.4))
-            border = max(0.0, cov - inner_cov)
-            if border > 0:
-                _over(acc, 0, 255, 255, 255, border_a * min(1.0, border))
-            r, g, b, a = _finalize_pixel(acc, cov)
-            i = (y * width + x) * 4
-            out[i:i + 4] = bytes((r, g, b, a))
-    return out
-
-
 # ── ボタン画像素材（Backgroundsy Glossy buttons 素材から生成した半透明ガラスPNG） ──
 # button_materials/<theme>/<key>.png を9スライスで任意サイズに描画する。
 # 画像は実行時PNG生成ではなく同梱PNG素材を読み込む（PyInstallerでは _MEIPASS 配下）。
@@ -426,8 +326,11 @@ def _load_button_material(theme: str, key: str):
     path = os.path.join(_resource_base_dir(), "button_materials", theme, key + ".png")
     try:
         value = _read_png_rgba(path)
-    except (OSError, ValueError, struct.error, zlib.error):
-        value = None
+    except (OSError, ValueError, struct.error, zlib.error) as e:
+        raise RuntimeError(
+            f"ボタン素材の読み込みに失敗しました: {path} "
+            f"(theme={theme}, key={key}): {type(e).__name__}: {e}"
+        ) from e
     _BUTTON_MATERIAL_CACHE[ck] = value
     return value
 
@@ -519,16 +422,10 @@ def make_button_photo(widget, width: int, height: int, state: str, primary: bool
     theme = current()
     key = state
     if state != "disabled" and primary:
-        pkey = f"primary_{state}"
-        if _load_button_material(theme, pkey) is not None:
-            key = pkey
+        key = f"primary_{state}"
     mat = _load_button_material(theme, key)
-    if mat is not None:
-        rgba = _material_button_rgba(theme, key, mat, width, height)
-        return _photo_from_rgba(widget, width, height, bytearray(rgba))
-    # 素材が見つからない場合のフォールバック（旧方式の実行時生成）
-    rgba = _make_glass_button_rgba(width, height, state, primary)
-    return _photo_from_rgba(widget, width, height, rgba)
+    rgba = _material_button_rgba(theme, key, mat, width, height)
+    return _photo_from_rgba(widget, width, height, bytearray(rgba))
 
 
 def _panel_pixel(x, y, width, height, radius, fr, fg, fb, br, bg_, bb, hr, hg, hb):
