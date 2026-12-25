@@ -17,6 +17,9 @@ settings.json
 *.update.part
 *.old.exe
 *.old.*.exe
+*.new.exe
+*.new.*.exe
+.dropclean_write_test
 
 # local notes / agent instructions
 TODO_*.md

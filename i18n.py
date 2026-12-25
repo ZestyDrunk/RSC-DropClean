@@ -351,8 +351,32 @@ _STRINGS = {
         "en": "Failed to place the new EXE. Restored the previous version.",
     },
     "update_apply_failed_launch": {
-        "ja": "新しいバージョンの起動に失敗しました。元のバージョンに戻しました:\n{err}",
-        "en": "Failed to launch the new version. Restored the previous version:\n{err}",
+        "ja": "新しいバージョンの起動を確認できませんでした。現在のバージョンのまま続行します:\n{err}",
+        "en": "Could not confirm that the new version started. Continuing with the current version:\n{err}",
+    },
+    "update_prepare_failed": {
+        "ja": "更新ファイルの準備に失敗しました。現在のバージョンのまま続行します。",
+        "en": "Failed to prepare the update file. Continuing with the current version.",
+    },
+    "update_new_not_ready": {
+        "ja": "新しいバージョンの起動確認がタイムアウトしました。",
+        "en": "Timed out waiting for the new version to finish starting.",
+    },
+    "update_applying_message": {
+        "ja": "新しいバージョンを起動しています...",
+        "en": "Starting the new version...",
+    },
+    "update_write_permission_failed": {
+        "ja": "更新先フォルダに書き込みできません:\n{path}\n管理者権限やフォルダの書き込み権限を確認してください。",
+        "en": "Cannot write to the update folder:\n{path}\nCheck administrator permissions and folder write access.",
+    },
+    "update_insufficient_space": {
+        "ja": "更新に必要な空き容量が不足しています (必要: {needed:,} バイト / 空き: {free:,} バイト)",
+        "en": "Not enough free disk space for the update (needed: {needed:,} bytes / free: {free:,} bytes)",
+    },
+    "update_finalize_failed": {
+        "ja": "新しいバージョンは起動しましたが、DropClean.exe へのファイル置き換えに失敗しました。\nウイルス対策ソフトや同期ソフトのロックを確認し、アプリを再起動してください。",
+        "en": "The new version started, but replacing DropClean.exe failed.\nCheck for locks by antivirus or sync software, then restart the app.",
     },
 }
 

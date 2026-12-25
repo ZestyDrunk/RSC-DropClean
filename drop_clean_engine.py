@@ -73,27 +73,54 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 
 # ── アプリ内アップデート (GitHub Releases) ──
-# 起動後にバックグラウンドで releases/latest を確認し、新版があれば
-# ダイアログで確認 → DropClean.update に直接DL → 検証 → 実行中EXEを
-# DropClean.old.exe にrename → .update を DropClean.exe にrename → 新EXE起動。
-# 通常のバックアップ名は固定(.update / .old.exe)。.old.exe がロックされている
-# 場合のみ DropClean.old.<pid>.exe に退避し、新EXE起動後に自動削除する。
+# 流れ:
+#   1. 新EXEを DropClean.update にDL・検証
+#   2. DropClean.new.exe へ退避（実行中の DropClean.exe には触れない）
+#   3. 新EXEを起動し、新EXEから「初期化完了」イベントを待つ
+#   4. 旧EXEは確認後に終了（PyInstaller親ブートローダーは先に終了させ、
+#      一時フォルダ削除警告を出さない）
+#   5. 新EXEは旧EXEの終了をOSで確認してから、実行中の自分自身を
+#      DropClean.exe へ原子的に置換し、旧一時フォルダを削除する
+# 旧方式(v1.0.3以前)が残した .old.exe 等は起動時に後方互換で掃除する。
 UPDATE_API_URL = "https://api.github.com/repos/ZestyDrunk/RSC-DropClean/releases/latest"
 UPDATE_ASSET_NAME = "DropClean.exe"
 UPDATE_CHECKSUM_ASSET_NAME = "DropClean.exe.sha256"
 UPDATE_FILE_NAME = "DropClean.update"
 UPDATE_PART_FILE_NAME = "DropClean.update.part"
-UPDATE_OLD_FILE_NAME = "DropClean.old.exe"
+UPDATE_STAGING_NAME = "DropClean.new.exe"
+UPDATE_OLD_FILE_NAME = "DropClean.old.exe"  # 旧方式の後方互換掃除用
 UPDATE_HTTP_TIMEOUT = 6
 UPDATE_USER_AGENT = f"RSC-DropClean/{APP_VERSION}"
+UPDATE_READY_TIMEOUT = 30.0
+UPDATE_FINALIZE_TIMEOUT = 30.0
+UPDATE_CLEANUP_TIMEOUT = 20.0
 
-# 更新時に旧プロセスへ引き継ぐ情報（新EXE起動後の後片付け用）
+# 更新時に旧EXEから新EXEへ引き継ぐ情報
 UPDATE_ENV_OLD_PID = "RSC_DROPCLEAN_UPDATE_OLD_PID"
 UPDATE_ENV_OLD_BOOTLOADER_PID = "RSC_DROPCLEAN_UPDATE_OLD_BOOTLOADER_PID"
 UPDATE_ENV_OLD_MEI = "RSC_DROPCLEAN_UPDATE_OLD_MEI"
+UPDATE_ENV_READY_EVENT = "RSC_DROPCLEAN_UPDATE_READY_EVENT"
+UPDATE_ENV_RELAUNCHED = "RSC_DROPCLEAN_UPDATE_RELAUNCHED"
+# 子プロセスへ引き継いではいけないPyInstaller内部環境変数
+_PYI_INTERNAL_ENV_KEYS = ("_PYI_APPLICATION_HOME_DIR", "_PYI_ARCHIVE_FILE", "_PYI_PARENT_PROCESS_LEVEL", "_PYI_SPLASH_IPC", "_MEIPASS2")
+
+# Win32 名前付きイベント（旧EXE⇔新EXEの起動確認ハンドシェイク）
+_WAIT_OBJECT_0 = 0x00000000
+_EVENT_MODIFY_STATE = 0x0002
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+_kernel32.CreateEventW.restype = wintypes.HANDLE
+_kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+_kernel32.OpenEventW.restype = wintypes.HANDLE
+_kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+_kernel32.SetEvent.restype = wintypes.BOOL
+_kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+_kernel32.WaitForSingleObject.restype = wintypes.DWORD
+_kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+_kernel32.CloseHandle.restype = wintypes.BOOL
 
 
 class UpdateCancelled(Exception):
@@ -163,6 +190,342 @@ def _rename_with_retry(src: str, dst: str, attempts: int = 10, delay: float = 0.
     return False
 
 
+def _is_updater_exe_name(name: str) -> bool:
+    """更新機能を有効にしてよい実行ファイル名か（本体 or 更新ステージングEXE）。"""
+    low = (name or "").lower()
+    return low == "dropclean.exe" or (low.startswith("dropclean.new") and low.endswith(".exe"))
+
+
+def _staging_files(base_dir: str, exclude_path: str = None):
+    """アプリフォルダ内の更新ステージングEXE(DropClean.new*.exe)一覧。"""
+    exclude = _norm_path(exclude_path) if exclude_path else ""
+    try:
+        names = os.listdir(base_dir)
+    except OSError:
+        return []
+    result = []
+    for name in names:
+        low = name.lower()
+        if low == "dropclean.new.exe" or (low.startswith("dropclean.new.") and low.endswith(".exe")):
+            p = os.path.join(base_dir, name)
+            if not os.path.isfile(p):
+                continue
+            if exclude and _norm_path(p) == exclude:
+                continue
+            result.append(p)
+    result.sort(key=lambda p: p.lower())
+    return result
+
+
+def _remove_staging_files(base_dir: str, exclude_path: str = None):
+    remaining = []
+    for p in _staging_files(base_dir, exclude_path):
+        try:
+            os.remove(p)
+        except OSError:
+            remaining.append(p)
+    return remaining
+
+
+# ── 名前付きイベントによる起動確認ハンドシェイク ──
+def _create_named_event(name: str):
+    handle = _kernel32.CreateEventW(None, True, False, name)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return handle
+
+
+def _open_and_signal_event(name: str) -> bool:
+    handle = _kernel32.OpenEventW(_EVENT_MODIFY_STATE, False, name)
+    if not handle:
+        return False
+    try:
+        return bool(_kernel32.SetEvent(handle))
+    finally:
+        _kernel32.CloseHandle(handle)
+
+
+def _wait_named_event(handle, timeout_ms: int) -> bool:
+    if not handle:
+        return False
+    return _kernel32.WaitForSingleObject(handle, max(0, int(timeout_ms))) == _WAIT_OBJECT_0
+
+
+def _close_named_event(handle):
+    if handle:
+        try:
+            _kernel32.CloseHandle(handle)
+        except Exception:
+            pass
+
+
+def _clean_pyinstaller_env(env: dict) -> dict:
+    """PyInstaller onefileの内部環境変数を取り除き、子EXEを新規展開で起動させる。"""
+    out = dict(env)
+    for key in list(out.keys()):
+        if key in _PYI_INTERNAL_ENV_KEYS or key.startswith("_PYI_"):
+            out.pop(key, None)
+    return out
+
+
+def _rebind_pyinstaller_archive(new_exe_path: str):
+    """
+    実行中EXEをリネームした後、PyInstallerの埋め込みPYZアーカイブの参照先を
+    新しいパスへ付け替える。これを行わないと、以降の遅延importが
+    「EXEが移動/削除された」としてSystemExitで失敗する。
+    """
+    try:
+        import pyimod02_importers
+        arch = getattr(pyimod02_importers, "pyz_archive", None)
+        if arch is not None and hasattr(arch, "_filename"):
+            arch._filename = new_exe_path
+    except Exception:
+        pass
+    try:
+        if os.environ.get("_PYI_ARCHIVE_FILE"):
+            os.environ["_PYI_ARCHIVE_FILE"] = new_exe_path
+    except Exception:
+        pass
+
+
+def _is_fresh_self_extraction() -> bool:
+    """
+    現在のPyInstaller onefileプロセスが、自分専用の一時フォルダ(_MEI<親ブートローダーPID>...)で
+    動作しているかを確認する。旧版の更新処理から起動された場合、PyInstallerの内部環境変数が
+    引き継がれて旧プロセスの一時フォルダを再利用することがあるため、それを検出する。
+    """
+    if not getattr(sys, "frozen", False):
+        return True
+    mei = getattr(sys, "_MEIPASS", "") or ""
+    base = os.path.basename(mei)
+    if not base.startswith("_MEI"):
+        return True  # onedir等、onefile以外は対象外
+    try:
+        ppid = os.getppid()
+    except Exception:
+        return False
+    return re.match(rf"^_MEI{ppid}\d*$", base) is not None
+
+
+def _relaunch_fresh_self(timeout: float = UPDATE_READY_TIMEOUT) -> bool:
+    """
+    PyInstallerの一時フォルダを再利用して起動してしまった旧版からの移行用。
+    内部環境変数を消した新プロセスを起動し、その起動確認イベントを待ってから
+    現在のプロセスを終了する。新プロセス側が旧プロセス終了後に旧一時フォルダと
+    旧バックアップを削除する。
+    """
+    base = os.path.dirname(sys.executable)
+    old_mei = getattr(sys, "_MEIPASS", "") or ""
+    event_name = f"RSC_DropClean_UpdateReady_{os.getpid()}_{time.time_ns()}"
+    try:
+        ev_handle = _create_named_event(event_name)
+    except Exception:
+        return False
+    env = _clean_pyinstaller_env(os.environ.copy())
+    for key in (
+        UPDATE_ENV_OLD_PID,
+        UPDATE_ENV_OLD_BOOTLOADER_PID,
+        UPDATE_ENV_OLD_MEI,
+        UPDATE_ENV_READY_EVENT,
+        UPDATE_ENV_RELAUNCHED,
+    ):
+        env.pop(key, None)
+    env[UPDATE_ENV_OLD_PID] = str(os.getpid())
+    env[UPDATE_ENV_OLD_MEI] = old_mei
+    env[UPDATE_ENV_READY_EVENT] = event_name
+    env[UPDATE_ENV_RELAUNCHED] = "1"
+    proc = None
+    signaled = False
+    try:
+        proc = subprocess.Popen(
+            [sys.executable],
+            cwd=base,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + max(0.1, timeout)
+        while True:
+            if proc.poll() is not None:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            wait_ms = int(min(0.1, remaining) * 1000)
+            if _wait_named_event(ev_handle, max(1, wait_ms)):
+                signaled = proc.poll() is None
+                break
+    except Exception:
+        signaled = False
+    finally:
+        _close_named_event(ev_handle)
+    if signaled:
+        # 現在のプロセスは直ちに終了（新プロセスが旧PID終了を確認して後片付けする）
+        os._exit(0)
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+    return False
+
+
+def _parse_pid(raw) -> int:
+    try:
+        pid = int(raw)
+        return pid if pid > 0 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _wait_process_exit(pid: int, timeout: float) -> bool:
+    """指定PIDのプロセス終了をOS待機で確認する。既に終了していればTrue。"""
+    try:
+        proc = psutil.Process(pid)
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        return True
+    try:
+        proc.wait(timeout=max(0.1, timeout))
+        return True
+    except psutil.TimeoutExpired:
+        return False
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        return True
+
+
+def _terminate_pid_in_base(pid: int, base_dir: str, timeout: float = 3.0) -> bool:
+    """
+    指定PIDがアプリフォルダ内のDropClean系EXEであれば終了し、終了を確認する。
+    別アプリのPIDを誤って終了しないためのパス検証付き。
+    """
+    if not pid or pid == os.getpid():
+        return False
+    base_norm = _norm_path(base_dir)
+    try:
+        proc = psutil.Process(pid)
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        return True
+    try:
+        exe = proc.exe()
+    except psutil.NoSuchProcess:
+        return True
+    except (psutil.AccessDenied, psutil.ZombieProcess, OSError):
+        return False
+    if not exe:
+        return False
+    exe_norm = _norm_path(exe)
+    if _norm_path(os.path.dirname(exe_norm)) != base_norm:
+        return False
+    low = os.path.basename(exe_norm).lower()
+    if not (low.startswith("dropclean") and low.endswith(".exe")):
+        return False
+    try:
+        _terminate_process(proc, timeout=timeout)
+    except Exception:
+        return False
+    try:
+        proc.wait(timeout=1.0)
+    except (psutil.NoSuchProcess, psutil.ZombieProcess):
+        return True
+    except psutil.TimeoutExpired:
+        return False
+    except psutil.AccessDenied:
+        return False
+    try:
+        return not proc.is_running()
+    except Exception:
+        return True
+
+
+def _terminate_bootloader_parent_for_self() -> bool:
+    """
+    PyInstaller onefileの親ブートローダーを終了する。
+    親が残ると終了時に一時フォルダ削除警告を出して `.old.exe` 等をロックするため、
+    更新成功時に旧EXE側から明示的に終了する（一時フォルダは新EXEが削除する）。
+    """
+    if not getattr(sys, "frozen", False):
+        return False
+    try:
+        pid = os.getppid()
+        base = os.path.dirname(sys.executable)
+    except Exception:
+        return False
+    return _terminate_pid_in_base(pid, base, timeout=3.0)
+
+
+def _replace_running_staging_with_target(staging_path: str, target_path: str,
+                                         timeout: float = UPDATE_FINALIZE_TIMEOUT) -> bool:
+    """
+    実行中のステージングEXE(DropClean.new.exe)を DropClean.exe へ原子的に置換する。
+    Windowsでは実行中EXEのrenameが可能。ロック等があれば期限まで条件確認を繰り返す。
+    """
+    staging = os.path.abspath(staging_path)
+    target = os.path.abspath(target_path)
+    if _norm_path(staging) == _norm_path(target):
+        return True
+    try:
+        expected_size = os.path.getsize(staging)
+    except OSError:
+        return False
+    deadline = time.monotonic() + max(0.1, timeout)
+    while True:
+        try:
+            os.replace(staging, target)
+        except OSError:
+            pass
+        else:
+            try:
+                if os.path.isfile(target) and os.path.getsize(target) == expected_size:
+                    return True
+            except OSError:
+                pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
+
+
+def _finalize_new_update(base_dir: str, handoff: dict, current_exe: str, target_exe: str,
+                         wait_old_timeout: float = 15.0,
+                         replace_timeout: float = UPDATE_FINALIZE_TIMEOUT,
+                         cleanup_timeout: float = 10.0) -> dict:
+    """
+    新EXE側の更新確定処理:
+      1. 旧Pythonプロセスの終了をOS待機で確認（タイムアウト時のみパス検証付きで終了）
+      2. 旧親ブートローダーが残っていれば終了
+      3. 実行中の自分自身(ステージングEXE)を DropClean.exe に原子的置換し確認
+      4. 旧一時フォルダ(_MEI*)を削除し確認
+    """
+    handoff = handoff or {}
+    old_pid = _parse_pid(handoff.get(UPDATE_ENV_OLD_PID))
+    boot_pid = _parse_pid(handoff.get(UPDATE_ENV_OLD_BOOTLOADER_PID))
+    old_mei = handoff.get(UPDATE_ENV_OLD_MEI)
+    if old_pid and old_pid != os.getpid():
+        if not _wait_process_exit(old_pid, wait_old_timeout):
+            _terminate_pid_in_base(old_pid, base_dir, timeout=3.0)
+    if boot_pid and boot_pid != os.getpid():
+        _terminate_pid_in_base(boot_pid, base_dir, timeout=3.0)
+    replace_ok = _replace_running_staging_with_target(current_exe, target_exe, replace_timeout)
+    current_mei = getattr(sys, "_MEIPASS", "") or ""
+    old_mei_is_self = bool(old_mei) and _norm_path(old_mei) == _norm_path(current_mei)
+    cleanup_ok = True
+    if not old_mei_is_self:
+        cleanup_ok = _cleanup_old_mei(old_mei, timeout=cleanup_timeout)
+    remaining_backups = _remove_old_backup_files(base_dir)
+    if not cleanup_ok or remaining_backups:
+        deadline = time.monotonic() + max(0.5, cleanup_timeout)
+        while (not cleanup_ok or remaining_backups) and time.monotonic() < deadline:
+            _kill_old_update_processes(base_dir, handoff)
+            time.sleep(0.2)
+            if not old_mei_is_self:
+                cleanup_ok = _cleanup_old_mei(old_mei, timeout=1.0)
+            remaining_backups = _remove_old_backup_files(base_dir)
+    if old_mei_is_self:
+        cleanup_ok = True
+    return {"replace_ok": replace_ok, "cleanup_ok": bool(cleanup_ok and not remaining_backups)}
+
+
 def _clean_release_notes(notes: str) -> str:
     """
     更新ダイアログ用にGitHub Release本文を整形する。
@@ -220,9 +583,14 @@ def _remove_old_backup_files(base_dir: str):
 
 
 def _consume_update_handoff_env() -> dict:
-    """旧EXEから引き継いだ更新後片付け用の環境変数を取り出して削除する。"""
+    """旧EXEから引き継いだ更新用の環境変数を取り出して削除する。"""
     handoff = {}
-    for key in (UPDATE_ENV_OLD_PID, UPDATE_ENV_OLD_BOOTLOADER_PID, UPDATE_ENV_OLD_MEI):
+    for key in (
+        UPDATE_ENV_OLD_PID,
+        UPDATE_ENV_OLD_BOOTLOADER_PID,
+        UPDATE_ENV_OLD_MEI,
+        UPDATE_ENV_READY_EVENT,
+    ):
         val = os.environ.pop(key, None)
         if val:
             handoff[key] = val
@@ -348,39 +716,56 @@ def _kill_old_update_processes(base_dir: str, handoff: dict = None):
     return killed
 
 
-def _cleanup_old_mei(mei_path: str):
-    """更新前に使っていたPyInstaller一時フォルダ(_MEI*)を安全な範囲で削除する。"""
+def _cleanup_old_mei(mei_path: str, timeout: float = 5.0) -> bool:
+    """
+    更新前に使っていたPyInstaller一時フォルダ(_MEI*)を安全な範囲で削除し、
+    実際に消えたことを確認する。ロック等で残る場合は期限まで再確認する。
+    """
     try:
         if not mei_path:
-            return
+            return True
         p = os.path.abspath(mei_path)
         temp = os.path.abspath(tempfile.gettempdir())
         if os.path.dirname(p) != temp or not os.path.basename(p).startswith("_MEI"):
-            return
-        if os.path.isdir(p):
+            return True
+        deadline = time.monotonic() + max(0.1, timeout)
+        while os.path.isdir(p):
             shutil.rmtree(p, ignore_errors=True)
+            if not os.path.exists(p):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.2)
+        return True
     except Exception:
-        pass
+        return False
 
 
 def _cleanup_stale_update_files(base_dir: str, handoff: dict = None,
-                                attempts: int = 5, delay: float = 0.8):
+                                timeout: float = UPDATE_CLEANUP_TIMEOUT):
     """
-    更新後の後片付け。旧バックアップ(.old*.exe)が残っていれば削除を試み、
-    ロックされていれば旧プロセスを終了して再試行する。
-    最後まで残った場合はそのパス一覧を返す（次回起動時に再試行される）。
+    【旧方式からの移行用】更新後の後片付け。
+    旧バックアップ(.old*.exe)の削除を、単純な固定回数待ちではなく
+    「削除できたか」「ロックしている旧プロセスが残っているか」を確認しながら
+    期限まで処理する。最後まで残った場合はそのパス一覧を返す。
     """
     handoff = dict(handoff or {})
     old_mei = handoff.get(UPDATE_ENV_OLD_MEI)
+    # 現在実行中の自分自身の一時フォルダは削除対象にしない
+    current_mei = getattr(sys, "_MEIPASS", "") or ""
+    if old_mei and _norm_path(old_mei) == _norm_path(current_mei):
+        old_mei = None
+    deadline = time.monotonic() + max(0.1, timeout)
     remaining = _remove_old_backup_files(base_dir)
-    for _ in range(max(1, attempts)):
-        if not remaining:
-            break
+    while (remaining or (old_mei and os.path.isdir(old_mei))) and time.monotonic() < deadline:
         _kill_old_update_processes(base_dir, handoff)
         handoff = {}
-        time.sleep(delay)
+        time.sleep(0.2)
         remaining = _remove_old_backup_files(base_dir)
-    _cleanup_old_mei(old_mei)
+        if old_mei and os.path.isdir(old_mei):
+            _cleanup_old_mei(old_mei, timeout=0.5)
+    if old_mei:
+        _cleanup_old_mei(old_mei, timeout=min(5.0, max(0.1, timeout)))
     return remaining
 
 # ════════════════════════════════════════════════════════════════════
@@ -928,10 +1313,13 @@ class DropCleanEngineGUI:
         # 起動直後はGUI表示を優先し、少し遅らせてからバックグラウンドで更新確認する
         if self._updater_enabled():
             self._cleanup_update_leftovers()
-            if self._update_handoff or _old_backup_files(self.core.base_dir):
-                # 更新直後は旧プロセス終了待ちがあるため、少し待ってから
-                # バックアップ削除・旧プロセス終了・旧一時フォルダ削除を行う
-                self.root.after(1500, self._start_post_update_cleanup)
+            if self._update_handoff.get(UPDATE_ENV_READY_EVENT):
+                # 新方式: 新EXE側として起動確認を旧EXEへ通知し、旧EXE終了後に
+                # 実行中の自分自身をDropClean.exeへ置換する
+                self._start_new_update_finalize()
+            elif self._update_handoff or _old_backup_files(self.core.base_dir):
+                # 旧方式(v1.0.3以前)からの移行時のみ: 旧バックアップ等を条件確認しながら掃除
+                self._start_post_update_cleanup()
             self.root.after(800, self._start_update_check)
         self.root.after(100, self._poll_update_queue)
 
@@ -1477,39 +1865,41 @@ class DropCleanEngineGUI:
     @staticmethod
     def _updater_enabled() -> bool:
         """
-        自動アップデートは配布用EXE(DropClean.exe)として実行している時のみ有効。
-        ソース実行(python drop_clean_engine.py)や別名EXEでは無効にする。
+        自動アップデートは配布用EXE(DropClean.exe)または更新ステージングEXE
+        (DropClean.new*.exe)として実行している時のみ有効。
+        ソース実行や別名EXEでは無効にする。
         """
         return (bool(getattr(sys, "frozen", False))
-                and os.path.basename(sys.executable).lower() == "dropclean.exe")
+                and _is_updater_exe_name(os.path.basename(sys.executable)))
 
     def _cleanup_update_leftovers(self):
         """
         起動時の更新残骸処理:
-          - 本体が無くバックアップ(.old*.exe)があれば復元
-          - DL途中の .part / 未適用の .update は削除
-          - 前回更新のバックアップは、新EXEの起動が通ったこの時点で削除を試みる
-            （ロックされていれば遅延クリーンアップで旧プロセス終了後に削除）
+          - DL途中の .part / 未適用の .update を削除
+          - 失敗して残ったステージングEXE(現在実行中の自分自身は除く)を削除
+          - 旧方式のバックアップ(.old*.exe)は本体があれば削除、本体欠損時は復元
         """
         base = self.core.base_dir
         exe = os.path.join(base, UPDATE_ASSET_NAME)
         upd = os.path.join(base, UPDATE_FILE_NAME)
         part = os.path.join(base, UPDATE_PART_FILE_NAME)
-        backups = _old_backup_files(base)
-        if not os.path.isfile(exe) and backups:
-            if _rename_with_retry(backups[0], exe):
-                backups = _old_backup_files(base)
+        current_exe = sys.executable if getattr(sys, "frozen", False) else None
         for p in (part, upd):
             if os.path.isfile(p):
                 try:
                     os.remove(p)
                 except OSError:
                     pass
+        _remove_staging_files(base, exclude_path=current_exe)
+        backups = _old_backup_files(base)
+        if not os.path.isfile(exe) and backups:
+            if _rename_with_retry(backups[0], exe):
+                backups = _old_backup_files(base)
         if os.path.isfile(exe):
             _remove_old_backup_files(base)
 
     def _start_post_update_cleanup(self):
-        """バックグラウンドで更新後の旧バックアップ・旧プロセスを片付ける。"""
+        """旧方式からの移行時: 旧バックアップ・旧プロセスをバックグラウンドで片付ける。"""
         base = self.core.base_dir
         handoff = dict(self._update_handoff)
         self._update_handoff = {}
@@ -1518,6 +1908,42 @@ class DropCleanEngineGUI:
             args=(base, handoff),
             daemon=True,
         ).start()
+
+    def _start_new_update_finalize(self):
+        """
+        新方式の更新後処理:
+        旧EXEへ「新EXEの初期化完了」を通知し、旧EXE終了後に
+        ステージングEXE自身をDropClean.exeへ原子的に置換する。
+        """
+        event_name = self._update_handoff.get(UPDATE_ENV_READY_EVENT)
+        handoff = dict(self._update_handoff)
+        self._update_handoff = {}
+        if event_name:
+            _open_and_signal_event(event_name)
+        threading.Thread(
+            target=self._finalize_new_update_worker,
+            args=(handoff,),
+            daemon=True,
+        ).start()
+
+    def _finalize_new_update_worker(self, handoff: dict):
+        base = self.core.base_dir
+        target = os.path.join(base, UPDATE_ASSET_NAME)
+        result = _finalize_new_update(base, handoff, sys.executable, target)
+        if result.get("replace_ok"):
+            # 実行中EXEのパスとPyInstallerアーカイブ参照先を実際の配置先へ更新する
+            # （以降の遅延import・更新確認・再更新で存在しないステージングパスを
+            #   参照しないようにする）
+            try:
+                sys.executable = target
+            except Exception:
+                pass
+            _rebind_pyinstaller_archive(target)
+        else:
+            try:
+                self.update_queue.put(("finalize_failed", None))
+            except Exception:
+                pass
 
     def _start_update_check(self):
         if self._update_check_started or self._update_in_progress:
@@ -1547,8 +1973,13 @@ class DropCleanEngineGUI:
                 elif kind == "progress":
                     self._on_update_progress(*payload)
                 elif kind == "download_ok":
-                    self._close_update_progress()
                     self._apply_update()
+                elif kind == "finalize_failed":
+                    messagebox.showerror(
+                        i18n.t("update_error_title"),
+                        i18n.t("update_finalize_failed"),
+                        parent=self.root,
+                    )
                 elif kind == "download_cancelled":
                     self._close_update_progress()
                     self._update_in_progress = False
@@ -1727,6 +2158,24 @@ class DropCleanEngineGUI:
         try:
             cleanup_part()
             total = int(info.get("size") or 0)
+            # 更新前の事前確認: 書き込み権限と空き容量
+            probe = os.path.join(base, ".dropclean_write_test")
+            try:
+                with open(probe, "wb") as pf:
+                    pf.write(b"x")
+                os.remove(probe)
+            except OSError:
+                try:
+                    if os.path.exists(probe):
+                        os.remove(probe)
+                except OSError:
+                    pass
+                raise RuntimeError(i18n.t("update_write_permission_failed", path=base))
+            if total:
+                required = total + 1024 * 1024
+                free = shutil.disk_usage(base).free
+                if free < required:
+                    raise RuntimeError(i18n.t("update_insufficient_space", needed=required, free=free))
             req = urllib.request.Request(
                 info["asset_url"],
                 headers={"User-Agent": UPDATE_USER_AGENT},
@@ -1774,6 +2223,14 @@ class DropCleanEngineGUI:
                     raise RuntimeError(i18n.t("update_verify_hash_mismatch"))
             with open(part, "rb") as f:
                 if f.read(2) != b"MZ":
+                    raise RuntimeError(i18n.t("update_verify_not_exe"))
+                f.seek(0x3C)
+                off_raw = f.read(4)
+                if len(off_raw) != 4:
+                    raise RuntimeError(i18n.t("update_verify_not_exe"))
+                pe_off = struct.unpack("<I", off_raw)[0]
+                f.seek(pe_off)
+                if f.read(4) != b"PE\x00\x00":
                     raise RuntimeError(i18n.t("update_verify_not_exe"))
             if cancel_event.is_set():
                 raise UpdateCancelled()
@@ -1826,62 +2283,104 @@ class DropCleanEngineGUI:
         except tk.TclError:
             pass
 
+    def _set_update_progress_applying(self):
+        try:
+            if self._update_progress_win is not None and self._update_progress_win.winfo_exists():
+                if self._update_progress_label is not None:
+                    self._update_progress_label.config(text=i18n.t("update_applying_message"))
+                if self._update_progress_bar is not None:
+                    self._update_progress_bar.config(mode="indeterminate")
+                    self._update_progress_bar.start(10)
+        except tk.TclError:
+            pass
+
     def _apply_update(self):
         """
-        ダウンロード済みの DropClean.update を適用する:
-          DropClean.exe -> DropClean.old.exe (ロック時は .old.<pid>.exe) にrename
-          DropClean.update -> DropClean.exe にrename
-          新DropClean.exeを起動してこのプロセスは終了
-        途中失敗時はバックアップを元に戻す。
+        ダウンロード済みの DropClean.update を新方式で適用する:
+          1. DropClean.update -> DropClean.new.exe (ステージング) へ移動
+          2. ステージングEXEを起動し、新EXEの「初期化完了」イベントを待つ
+          3. 確認できたら旧ブートローダーを終了して旧EXEは終了
+          4. 新EXEが旧EXE終了を確認後、実行中の自分自身を DropClean.exe へ原子的置換
+        実行中の DropClean.exe は置換完了まで一切変更しないため、
+        起動確認に失敗しても旧EXEは無傷のまま続行できる。
         """
         base = self.core.base_dir
-        exe = os.path.join(base, UPDATE_ASSET_NAME)
         upd = os.path.join(base, UPDATE_FILE_NAME)
-        old = os.path.join(base, UPDATE_OLD_FILE_NAME)
+        part = os.path.join(base, UPDATE_PART_FILE_NAME)
+        staging = os.path.join(base, UPDATE_STAGING_NAME)
+
+        if not os.path.isfile(upd):
+            self._update_apply_failed(i18n.t("update_prepare_failed"))
+            return
+        if os.path.isfile(part):
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+        # 古いステージングEXEが残っていれば掃除（使用中なら別名へ）
+        if os.path.exists(staging):
+            try:
+                os.remove(staging)
+            except OSError:
+                staging = os.path.join(base, f"DropClean.new.{os.getpid()}.exe")
+                try:
+                    if os.path.exists(staging):
+                        os.remove(staging)
+                except OSError:
+                    self._update_apply_failed(i18n.t("update_prepare_failed"))
+                    return
+        # 実体を実行中EXEに触れずステージングへ移し、配置を確認
+        try:
+            with open(upd, "rb") as f:
+                if f.read(2) != b"MZ":
+                    raise OSError("not MZ")
+            if not _rename_with_retry(upd, staging):
+                raise OSError("rename update -> staging failed")
+            if not os.path.isfile(staging) or os.path.getsize(staging) <= 0:
+                raise OSError("staging missing")
+        except Exception:
+            try:
+                if os.path.isfile(staging):
+                    os.remove(staging)
+            except OSError:
+                pass
+            self._update_apply_failed(i18n.t("update_prepare_failed"))
+            return
 
         self.stop_event.set()
         if self.worker_thread is not None and self.worker_thread.is_alive():
             self.worker_thread.join(timeout=2.0)
         self._save_window_position_for_exit()
 
-        # 前回更新のバックアップが残っていれば片付ける。ロックされていても
-        # 更新自体は止めず、別名のバックアップへ退避して新EXE起動後に削除する。
-        if _old_backup_files(base):
-            _remove_old_backup_files(base)
-            if _old_backup_files(base):
-                _kill_old_update_processes(base)
-                _remove_old_backup_files(base)
-        backup = old
-        if os.path.exists(old):
-            backup = os.path.join(base, f"DropClean.old.{os.getpid()}.exe")
-            try:
-                if os.path.exists(backup):
-                    os.remove(backup)
-            except OSError:
-                pass
-
-        if not _rename_with_retry(exe, backup):
-            self._update_apply_failed(i18n.t("update_apply_failed_rename_old"))
-            return
-        if not _rename_with_retry(upd, exe):
-            _rename_with_retry(backup, exe)
-            self._update_apply_failed(i18n.t("update_apply_failed_rename_new"))
+        event_name = f"RSC_DropClean_UpdateReady_{os.getpid()}_{time.time_ns()}"
+        try:
+            ev_handle = _create_named_event(event_name)
+        except Exception as e:
+            self._update_apply_failed(
+                i18n.t("update_apply_failed_launch", err=e), staging_path=staging
+            )
             return
 
-        # 新EXE起動後の後片付け用に、旧プロセス情報と旧一時フォルダを引き継ぐ
-        env = os.environ.copy()
-        for key in (UPDATE_ENV_OLD_PID, UPDATE_ENV_OLD_BOOTLOADER_PID, UPDATE_ENV_OLD_MEI):
+        env = _clean_pyinstaller_env(os.environ.copy())
+        for key in (
+            UPDATE_ENV_OLD_PID,
+            UPDATE_ENV_OLD_BOOTLOADER_PID,
+            UPDATE_ENV_OLD_MEI,
+            UPDATE_ENV_READY_EVENT,
+            UPDATE_ENV_RELAUNCHED,
+        ):
             env.pop(key, None)
         env[UPDATE_ENV_OLD_PID] = str(os.getpid())
         env[UPDATE_ENV_OLD_BOOTLOADER_PID] = str(os.getppid())
         mei = getattr(sys, "_MEIPASS", "")
         if mei:
             env[UPDATE_ENV_OLD_MEI] = str(mei)
+        env[UPDATE_ENV_READY_EVENT] = event_name
 
         try:
             # windowed EXE(コンソール無し)からの起動でも標準ハンドル不足で失敗しないよう明示的にNULへ
-            subprocess.Popen(
-                [exe],
+            proc = subprocess.Popen(
+                [staging],
                 cwd=base,
                 env=env,
                 stdin=subprocess.DEVNULL,
@@ -1889,27 +2388,76 @@ class DropCleanEngineGUI:
                 stderr=subprocess.DEVNULL,
             )
         except Exception as e:
-            try:
-                if os.path.isfile(exe):
-                    os.remove(exe)
-            except OSError:
-                pass
-            _rename_with_retry(backup, exe)
-            self._update_apply_failed(i18n.t("update_apply_failed_launch", err=e))
+            _close_named_event(ev_handle)
+            self._update_apply_failed(
+                i18n.t("update_apply_failed_launch", err=e), staging_path=staging
+            )
             return
-        self.stop_event.set()
-        self.root.after(200, self.root.destroy)
 
-    def _update_apply_failed(self, msg: str):
-        # 失敗時は未適用の .update / .part を残さない
+        self._set_update_progress_applying()
+        signaled = False
+        try:
+            deadline = time.monotonic() + UPDATE_READY_TIMEOUT
+            while True:
+                if proc.poll() is not None:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                wait_ms = int(min(0.1, remaining) * 1000)
+                if _wait_named_event(ev_handle, max(1, wait_ms)):
+                    signaled = True
+                    break
+                try:
+                    self.root.update()
+                except tk.TclError:
+                    break
+            # イベント直後に新EXEが終了していた場合は失敗として扱う
+            if signaled and proc.poll() is not None:
+                signaled = False
+        finally:
+            _close_named_event(ev_handle)
+
+        if not signaled:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+            self._update_apply_failed(
+                i18n.t(
+                    "update_apply_failed_launch",
+                    err=i18n.t("update_new_not_ready"),
+                ),
+                staging_path=staging,
+            )
+            return
+
+        # 新EXEの初期化完了を確認できた。旧ブートローダーを終了してから旧EXEを終了する
+        # （旧ブートローダーによる一時フォルダ削除警告を出さない）
+        _terminate_bootloader_parent_for_self()
+        self._close_update_progress()
+        self.stop_event.set()
+        self.root.after(100, self.root.destroy)
+
+    def _update_apply_failed(self, msg: str, staging_path: str = None):
+        # 失敗時は未適用の .update / .part / ステージングEXEを残さない
         base = self.core.base_dir
-        for name in (UPDATE_FILE_NAME, UPDATE_PART_FILE_NAME):
+        paths = [
+            os.path.join(base, UPDATE_FILE_NAME),
+            os.path.join(base, UPDATE_PART_FILE_NAME),
+            os.path.join(base, UPDATE_STAGING_NAME),
+        ]
+        if staging_path:
+            paths.append(staging_path)
+        for p in paths:
             try:
-                p = os.path.join(base, name)
                 if os.path.isfile(p):
                     os.remove(p)
             except OSError:
                 pass
+        self._close_update_progress()
         self._update_in_progress = False
         messagebox.showerror(i18n.t("update_error_title"), msg, parent=self.root)
 
@@ -1941,6 +2489,18 @@ class DropCleanEngineGUI:
 
 
 def main():
+    # 旧版の更新処理から起動され、PyInstallerの一時フォルダを再利用してしまった場合は、
+    # 内部環境変数を消して新規展開のプロセスへ引き継ぐ（旧版からの一度きりの移行処理）。
+    relaunched = os.environ.pop(UPDATE_ENV_RELAUNCHED, None) == "1"
+    if (
+        getattr(sys, "frozen", False)
+        and _is_updater_exe_name(os.path.basename(sys.executable))
+        and not relaunched
+        and not _is_fresh_self_extraction()
+    ):
+        if _relaunch_fresh_self():
+            return
+
     # 初回起動時のみ、日本語/Englishの選択ダイアログを表示する。
     # 選択結果は settings.json に保存し、次回以降はそれを読み込んで起動する。
     # この選択ダイアログは本体ウィンドウとは独立した単発のTkウィンドウとして
