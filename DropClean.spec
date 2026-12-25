@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = []
+datas = [('button_materials', 'button_materials')]
 binaries = []
 hiddenimports = []
 tmp_ret = collect_all('pymem')

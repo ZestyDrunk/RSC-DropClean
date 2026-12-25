@@ -7,7 +7,9 @@
 import base64
 import ctypes
 import math
+import os
 import struct
+import sys
 import tkinter as tk
 import tkinter.font as tkfont
 import zlib
@@ -258,7 +260,7 @@ def _finalize_pixel(acc, cov):
 
 
 def _make_glass_button_rgba(width: int, height: int, state: str, primary: bool) -> bytearray:
-    radius = 9.0 if height <= 31 else 10.0
+    radius = 5.0
     if state == "disabled":
         base = [(190, 220, 230, 0.14), (190, 220, 230, 0.14), (190, 220, 230, 0.14)]
         gloss_a = 0.0
@@ -333,7 +335,189 @@ def _make_glass_button_rgba(width: int, height: int, state: str, primary: bool) 
     return out
 
 
+# ── ボタン画像素材（Backgroundsy Glossy buttons 素材から生成した半透明ガラスPNG） ──
+# button_materials/<theme>/<key>.png を9スライスで任意サイズに描画する。
+# 画像は実行時PNG生成ではなく同梱PNG素材を読み込む（PyInstallerでは _MEIPASS 配下）。
+_BUTTON_MATERIAL_CACHE = {}
+_BUTTON_RGBA_CACHE = {}
+_BUTTON_MATERIAL_CAP_SRC = 26
+
+
+def _resource_base_dir() -> str:
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return meipass
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _read_png_rgba(path: str):
+    """PNG(RGBA8, 非インターレース)を読み込んで (w, h, bytes) を返す。"""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not PNG")
+    pos = 8
+    w = h = None
+    idat = bytearray()
+    while pos + 8 <= len(data):
+        length = struct.unpack_from(">I", data, pos)[0]
+        tag = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if tag == b"IHDR":
+            w, h, bitdepth, colortype, _comp, _filt, interlace = struct.unpack(">IIBBBBB", body)
+        elif tag == b"IDAT":
+            idat.extend(body)
+        elif tag == b"IEND":
+            break
+    if not w or not h or bitdepth != 8 or colortype != 6 or interlace != 0:
+        raise ValueError("unsupported PNG format")
+    raw = zlib.decompress(bytes(idat))
+    stride = w * 4
+    out = bytearray(w * h * 4)
+    prev = bytearray(stride)
+    p = 0
+    for y in range(h):
+        ft = raw[p]
+        p += 1
+        row = bytearray(raw[p:p + stride])
+        p += stride
+        if ft == 1:
+            for i in range(4, stride):
+                row[i] = (row[i] + row[i - 4]) & 0xFF
+        elif ft == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif ft == 3:
+            for i in range(stride):
+                left = row[i - 4] if i >= 4 else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ft == 4:
+            for i in range(stride):
+                a = row[i - 4] if i >= 4 else 0
+                b = prev[i]
+                c = prev[i - 4] if i >= 4 else 0
+                pa = abs(b - c)
+                pb = abs(a - c)
+                pc = abs(a + b - 2 * c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 0xFF
+        elif ft != 0:
+            raise ValueError("unsupported PNG filter")
+        out[y * stride:(y + 1) * stride] = row
+        prev = row
+    return w, h, bytes(out)
+
+
+def _load_button_material(theme: str, key: str):
+    ck = (theme, key)
+    if ck in _BUTTON_MATERIAL_CACHE:
+        return _BUTTON_MATERIAL_CACHE[ck]
+    path = os.path.join(_resource_base_dir(), "button_materials", theme, key + ".png")
+    try:
+        value = _read_png_rgba(path)
+    except (OSError, ValueError, struct.error, zlib.error):
+        value = None
+    _BUTTON_MATERIAL_CACHE[ck] = value
+    return value
+
+
+def _material_button_rgba(theme: str, key: str, mat, out_w: int, out_h: int) -> bytes:
+    """9スライス（角は縦横同比率、中央は横方向に伸縮）でボタン素材を目標サイズへ描画。"""
+    ck = (theme, key, out_w, out_h)
+    cached = _BUTTON_RGBA_CACHE.get(ck)
+    if cached is not None:
+        return cached
+    sw, sh, src = mat
+    src_mv = memoryview(src)
+    cap_src = _BUTTON_MATERIAL_CAP_SRC
+    cap_out = max(1, int(round(cap_src * out_h / sh)))
+    cap_out = min(cap_out, out_w // 2)
+    center_out_w = out_w - 2 * cap_out
+
+    # x座標マップ: (x0, x1, tx)  ※x0/x1は元画像のピクセル番号
+    xmap = []
+    for x in range(out_w):
+        if x < cap_out:
+            sx = (x + 0.5) * (cap_src / cap_out) - 0.5
+        elif x >= out_w - cap_out:
+            sx = (sw - cap_src) + (x - (out_w - cap_out) + 0.5) * (cap_src / cap_out) - 0.5
+        else:
+            if center_out_w <= 0:
+                sx = sw / 2.0
+            else:
+                sx = cap_src + (x - cap_out + 0.5) * ((sw - 2 * cap_src) / center_out_w) - 0.5
+        if sx < 0:
+            sx = 0.0
+        elif sx > sw - 1:
+            sx = sw - 1.0
+        x0 = int(sx)
+        x1 = min(x0 + 1, sw - 1)
+        xmap.append((x0, x1, sx - x0))
+
+    # y座標マップ
+    ymap = []
+    for y in range(out_h):
+        sy = (y + 0.5) * (sh / out_h) - 0.5
+        if sy < 0:
+            sy = 0.0
+        elif sy > sh - 1:
+            sy = sh - 1.0
+        y0 = int(sy)
+        y1 = min(y0 + 1, sh - 1)
+        ymap.append((y0, y1, sy - y0))
+
+    out = bytearray(out_w * out_h * 4)
+    for oy in range(out_h):
+        y0, y1, ty = ymap[oy]
+        wy0 = 1.0 - ty
+        row_off = oy * out_w * 4
+        base0 = y0 * sw * 4
+        base1 = y1 * sw * 4
+        for ox in range(out_w):
+            x0, x1, tx = xmap[ox]
+            wx0 = 1.0 - tx
+            i00 = base0 + x0 * 4
+            i10 = base0 + x1 * 4
+            i01 = base1 + x0 * 4
+            i11 = base1 + x1 * 4
+            w00 = wx0 * wy0
+            w10 = tx * wy0
+            w01 = wx0 * ty
+            w11 = tx * ty
+            a = (src_mv[i00 + 3] * w00 + src_mv[i10 + 3] * w10
+                 + src_mv[i01 + 3] * w01 + src_mv[i11 + 3] * w11)
+            j = row_off + ox * 4
+            if a <= 0.05:
+                continue
+            r = (src_mv[i00] * src_mv[i00 + 3] * w00 + src_mv[i10] * src_mv[i10 + 3] * w10
+                 + src_mv[i01] * src_mv[i01 + 3] * w01 + src_mv[i11] * src_mv[i11 + 3] * w11) / a
+            g = (src_mv[i00 + 1] * src_mv[i00 + 3] * w00 + src_mv[i10 + 1] * src_mv[i10 + 3] * w10
+                 + src_mv[i01 + 1] * src_mv[i01 + 3] * w01 + src_mv[i11 + 1] * src_mv[i11 + 3] * w11) / a
+            b = (src_mv[i00 + 2] * src_mv[i00 + 3] * w00 + src_mv[i10 + 2] * src_mv[i10 + 3] * w10
+                 + src_mv[i01 + 2] * src_mv[i01 + 3] * w01 + src_mv[i11 + 2] * src_mv[i11 + 3] * w11) / a
+            out[j] = int(max(0, min(255, r)))
+            out[j + 1] = int(max(0, min(255, g)))
+            out[j + 2] = int(max(0, min(255, b)))
+            out[j + 3] = int(max(0, min(255, a)))
+    result = bytes(out)
+    _BUTTON_RGBA_CACHE[ck] = result
+    return result
+
+
 def make_button_photo(widget, width: int, height: int, state: str, primary: bool) -> tk.PhotoImage:
+    theme = current()
+    key = state
+    if state != "disabled" and primary:
+        pkey = f"primary_{state}"
+        if _load_button_material(theme, pkey) is not None:
+            key = pkey
+    mat = _load_button_material(theme, key)
+    if mat is not None:
+        rgba = _material_button_rgba(theme, key, mat, width, height)
+        return _photo_from_rgba(widget, width, height, bytearray(rgba))
+    # 素材が見つからない場合のフォールバック（旧方式の実行時生成）
     rgba = _make_glass_button_rgba(width, height, state, primary)
     return _photo_from_rgba(widget, width, height, rgba)
 
@@ -441,7 +625,7 @@ class GlassButton(tk.Canvas):
 
     def _redraw(self):
         state = self._visual_state()
-        key = (self._width, self._height, state, self._style == "primary")
+        key = (self._width, self._height, state, self._style == "primary", current())
         if key != self._img_key:
             self._img = make_button_photo(self, self._width, self._height, state, self._style == "primary")
             self._img_key = key
@@ -528,7 +712,7 @@ class GlassButton(tk.Canvas):
 class RoundedCard(tk.Frame):
     """角丸パネル。背景Canvasの上に body フレームを重ねる。"""
 
-    def __init__(self, parent, *, padding: int = 7, radius: float = 15, **kwargs):
+    def __init__(self, parent, *, padding: int = 7, radius: float = 8, **kwargs):
         self.pad = padding
         self.radius = radius
         self._img = None

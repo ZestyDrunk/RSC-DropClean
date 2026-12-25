@@ -8,6 +8,7 @@ RSC (Red Stone for Community) 用の外部ドロップクリーンツールで�
 
 - 日本語 / English のUI切り替え（初回起動時に選択、`settings.json` に保存）
 - ライトモード / ダークモードの切り替え（画面右上のボタン、`settings.json` に保存）
+- ツヤのある半透明ガラス調ボタン（ライトは黒文字・ダークは白文字）
 - 対象プロセスの手動選択（更新ボタン / ゲーム画面クリック / PID指定）
 - DC設定画面でアイテムごとに非表示対象を設定（プロファイル保存、最大10件）
 - ドロップアイテムのログ表示：`[x,y][アイテム名][op1][op2][op3]`
@@ -61,6 +62,7 @@ python -m PyInstaller --clean --noconfirm DropClean.spec
 | `packet_crypt.py` | item.dat 復号用テーブル・復号ロジック |
 | `paths_common.py` | 共通パス処理 |
 | `DropClean.spec` | PyInstaller ビルド定義 |
+| `button_materials/` | ライト/ダーク用の半透明ガラスボタンPNG素材 |
 
 ## 注意事項
 
@@ -74,3 +76,5 @@ python -m PyInstaller --clean --noconfirm DropClean.spec
   OneDrive等の同期フォルダや書込不可の場所では更新に失敗する場合があります
 - 更新用の一時ファイルは同じフォルダに `DropClean.update` / `DropClean.old.exe`
   として作成され、次回起動時や次回更新時に整理されます
+- ボタン素材は Backgroundsy「Glossy buttons (PSD)」
+  (https://backgroundsy.com/psd/glossy-buttons-psd) をベースに加工したものです

@@ -75,7 +75,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.8"
+APP_VERSION = "1.0.9"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -1180,7 +1180,7 @@ class DropListView(tk.Frame):
                 else:
                     fill = c["panel"]
                     outline = ""
-                _canvas_round_rect(cv, 2, y1, w - 2, y2, 8, fill=fill,
+                _canvas_round_rect(cv, 2, y1, w - 2, y2, 4, fill=fill,
                                    outline=outline, width=1 if outline else 0)
                 rk = row.get("rarity", "normal")
                 accent = None
@@ -1218,7 +1218,7 @@ class DropListView(tk.Frame):
                         cw = f["chip"].measure(chip_text) + 10
                         if cx + cw > w - 5:
                             break
-                        _canvas_round_rect(cv, cx, y1 + 7, cx + cw, y2 - 7, 7,
+                        _canvas_round_rect(cv, cx, y1 + 7, cx + cw, y2 - 7, 4,
                                            fill=c["chip_bg"], outline=c["chip_border"], width=1)
                         cv.create_text(cx + cw / 2.0, cy, text=chip_text, anchor="center",
                                        fill=c["chip_text"], font=f["chip"])
