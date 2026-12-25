@@ -206,6 +206,23 @@ _STRINGS = {
         "ja": "{scope}の変更を保存しました。",
         "en": "{scope} changes saved.",
     },
+    "quick_u_only": {"ja": "Uのみ", "en": "U only"},
+    "quick_confirm_title": {"ja": "一括切り替えの確認", "en": "Confirm bulk toggle"},
+    "quick_confirm_body": {
+        "ja": "「{label}」（{count} 件）を一括変更します。\nON = 非表示 / OFF = 表示",
+        "en": "\"{label}\" ({count} items) will be changed in bulk.\nON = hide / OFF = show",
+    },
+    "quick_on_btn": {"ja": "ON（非表示）", "en": "ON (Hide)"},
+    "quick_off_btn": {"ja": "OFF（表示）", "en": "OFF (Show)"},
+    "quick_cancel_btn": {"ja": "キャンセル", "en": "Cancel"},
+    "quick_saved": {
+        "ja": "「{label}」を{state}に適用しました（{count} 件）",
+        "en": "Applied {state} to \"{label}\" ({count} items)",
+    },
+    "quick_no_targets": {
+        "ja": "「{label}」に該当するアイテムが見つかりません。",
+        "en": "No items matched \"{label}\".",
+    },
 
     # drop_clean_engine.py
     "engine_title": {"ja": "RSC ドロップクリーン", "en": "RSC Drop Clean"},

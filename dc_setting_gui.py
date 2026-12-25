@@ -65,6 +65,17 @@ def is_placeholder(item: ItemInfo, disp_name: str = "") -> bool:
     return False
 
 
+def is_bfu_item(item: ItemInfo) -> bool:
+    """BFU: ユニーク装備かつULT・要求Lv775で、ユニーク効果IDに522と530を含む。"""
+    return (
+        item.is_unique
+        and item.is_ult
+        and item.required_level == 775
+        and 522 in item.effect_ids
+        and 530 in item.effect_ids
+    )
+
+
 class CategoryEntry:
     __slots__ = ("name", "is_header", "type_id")
 
@@ -203,7 +214,7 @@ class DCSettingApp:
         self.search_entry.bind("<Escape>", lambda e: self._hide_search_popup())
         self.search_entry.bind("<FocusOut>", self._on_search_entry_focus_out)
 
-        # パネル3: 一括切り替え(汎用のみ。特殊ボタン類は実装しない)
+        # パネル3: 一括切り替え + クイック一括切り替えボタン
         frame3 = ui_theme.GroupCard(self.root, i18n.t("bulk_frame"))
         frame3.pack(fill="x", padx=pad, pady=4)
         row3 = ttk.Frame(frame3.body, style="Panel.TFrame")
@@ -217,6 +228,20 @@ class DCSettingApp:
         ):
             ui_theme.GlassButton(row3, text, cmd, height=28, padx=10,
                                  surface="panel", font_key="small").pack(side="left", padx=(0, 6))
+
+        quick_rows = (
+            (("u_only", i18n.t("quick_u_only")), ("dxu", "DXU"), ("bfu", "BFU")),
+            (("775", "775"), ("800", "800"), ("900", "900"),
+             ("1000", "1000"), ("1100", "1100"), ("1250", "1250")),
+        )
+        for specs in quick_rows:
+            qrow = ttk.Frame(frame3.body, style="Panel.TFrame")
+            qrow.pack(fill="x", pady=(6, 0))
+            for kind, label in specs:
+                ui_theme.GlassButton(
+                    qrow, label, lambda k=kind, l=label: self._quick_set(k, l),
+                    height=28, padx=10, surface="panel", font_key="small",
+                ).pack(side="left", padx=(0, 6))
 
         ui_theme.ThemedLabel(
             self.root,
@@ -624,6 +649,119 @@ class DCSettingApp:
         self._populate_list()
         scope = i18n.t("display_scope") if only_display else i18n.t("all_items_scope")
         self.status_var.set(i18n.t("bulk_saved", scope=scope))
+
+    # ── クイック一括切り替え ──
+    def _quick_matches(self, kind: str, item: ItemInfo) -> bool:
+        lv = item.required_level
+        if kind == "u_only":
+            return item.is_unique and not item.is_dx and not item.is_ult
+        if kind == "dxu":
+            return item.is_unique and item.is_dx
+        if kind == "775":
+            return item.is_unique and item.is_ult and lv == 775 and not is_bfu_item(item)
+        if kind == "bfu":
+            return is_bfu_item(item)
+        if kind == "800":
+            return item.is_unique and item.is_dx and lv == 800
+        if kind == "900":
+            return item.is_unique and item.is_ult and lv == 900
+        if kind == "1000":
+            return item.is_unique and item.is_ult and lv == 1000
+        if kind == "1100":
+            return item.is_unique and item.is_dx and lv == 1100
+        if kind == "1250":
+            return item.is_ult and lv == 1250
+        raise ValueError(f"unknown quick button kind: {kind}")
+
+    def _quick_targets(self, kind: str) -> list:
+        targets = []
+        for idx, item in enumerate(self.block_items):
+            disp_name = self.jp_names_map.get(item.id, item.name)
+            if is_placeholder(item, disp_name):
+                continue
+            if not (0 < item.drop_level <= 1250):
+                continue
+            if self._quick_matches(kind, item):
+                targets.append(idx)
+        return targets
+
+    def _quick_set(self, kind: str, label: str):
+        targets = self._quick_targets(kind)
+        count = len(targets)
+        if count == 0:
+            messagebox.showinfo(
+                i18n.t("confirm_title"),
+                i18n.t("quick_no_targets", label=label),
+                parent=self.root,
+            )
+            return
+        choice = self._ask_quick_toggle(label, count)
+        if choice is None:
+            return
+        on = (choice == "on")
+        for idx in targets:
+            if idx < len(self.dc_bytes):
+                self.dc_bytes[idx] = 1 if on else 0
+        self._save_current()
+        self._populate_list()
+        state = i18n.t("on") if on else i18n.t("off")
+        self.status_var.set(i18n.t("quick_saved", label=label, state=state, count=count))
+
+    def _ask_quick_toggle(self, label: str, count: int):
+        c = ui_theme.colors()
+        f = ui_theme.fonts(self.root)
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.title(i18n.t("quick_confirm_title"))
+        win.configure(bg=c["bg"])
+        win.transient(self.root)
+        win.resizable(False, False)
+        frame = tk.Frame(win, bg=c["bg"], padx=16, pady=14)
+        frame.pack(fill="both", expand=True)
+        tk.Label(
+            frame,
+            text=i18n.t("quick_confirm_body", label=label, count=count),
+            bg=c["bg"], fg=c["text"], font=f["base"], justify="left", wraplength=360,
+        ).pack(anchor="w")
+        btn_row = tk.Frame(frame, bg=c["bg"])
+        btn_row.pack(pady=(14, 0))
+        result = {"value": None}
+
+        def choose(value):
+            result["value"] = value
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+
+        ui_theme.GlassButton(btn_row, i18n.t("quick_on_btn"), lambda: choose("on"),
+                             height=28, padx=10, surface="bg", font_key="small").pack(side="left", padx=(0, 6))
+        ui_theme.GlassButton(btn_row, i18n.t("quick_off_btn"), lambda: choose("off"),
+                             height=28, padx=10, surface="bg", font_key="small").pack(side="left", padx=(0, 6))
+        ui_theme.GlassButton(btn_row, i18n.t("quick_cancel_btn"), lambda: choose(None),
+                             height=28, padx=10, surface="bg", font_key="small").pack(side="left")
+        win.protocol("WM_DELETE_WINDOW", lambda: choose(None))
+        win.bind("<Escape>", lambda _e: choose(None))
+        win.update_idletasks()
+        try:
+            w = max(win.winfo_reqwidth(), 320)
+            h = win.winfo_reqheight()
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+            rw, rh = self.root.winfo_width(), self.root.winfo_height()
+            x = rx + max(0, (rw - w) // 2)
+            y = ry + max(0, (rh - h) // 2)
+            win.geometry(f"+{x}+{y}")
+        except tk.TclError:
+            pass
+        win.deiconify()
+        win.lift()
+        win.focus_force()
+        try:
+            win.grab_set()
+        except tk.TclError:
+            pass
+        win.wait_window()
+        return result["value"]
 
     # ── 保存 ──
     def _save_current(self):

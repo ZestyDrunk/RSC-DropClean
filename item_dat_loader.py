@@ -27,6 +27,15 @@ _OFF_NAME = 4
 _NAME_LEN = 0x40  # 64バイト
 _OFF_TYPE = 76
 _OFF_BASE_PRICE = 96
+_OFF_REQUIRED_LEVEL = 120   # WORD
+_OFF_DROP_LEVEL = 148       # WORD
+_OFF_UNIQUE_DATA = 198      # 6枠×18B。先頭WORD m_wEffect != 0xFFFF でユニークオプションあり
+_OFF_EFFECTS = 0x9E         # 4枠×10B。先頭WORDがEffectID（0xFFFFで終端）
+_OFF_ATTR = 308             # DWORD: bit24=isDXItem, bit26=isExtraItem
+_OFF_FLAGS2 = 340           # DWORD: bit7=m_bf1IsUltimate
+
+# クライアント c_aItemEquipPlace で装備扱いになる種別（後発の58:双剣, 59:ほうき, 60:ダークコアを含む）
+EQUIP_TYPE_IDS = frozenset(range(0, 34)) | frozenset({54, 55, 56, 58, 59, 60})
 
 _REG_KEY_PATH = r"Software\L&K Logic Korea\Red Stone for Community"
 _REG_VALUE_NAMES = ("Path", "path", "Excute Folder")
@@ -40,6 +49,12 @@ class ItemInfo:
     name: str
     type: int
     base_price: int
+    required_level: int = 0
+    drop_level: int = 0
+    is_unique: bool = False
+    is_dx: bool = False
+    is_ult: bool = False
+    effect_ids: tuple = ()
 
 
 def strip_color_tags(text: str) -> str:
@@ -130,7 +145,41 @@ def _parse_item_record(dec_items: bytes, index: int) -> Optional[ItemInfo]:
     if off + _OFF_BASE_PRICE + 4 <= len(dec_items):
         base_price = struct.unpack_from("<i", dec_items, off + _OFF_BASE_PRICE)[0]
 
-    return ItemInfo(id=item_id, name=name, type=type_val, base_price=base_price)
+    required_level = 0
+    drop_level = 0
+    is_unique = False
+    is_dx = False
+    is_ult = False
+    effect_ids = ()
+    if off + ITEM_BASE_INFO_SIZE <= len(dec_items):
+        required_level = struct.unpack_from("<H", dec_items, off + _OFF_REQUIRED_LEVEL)[0]
+        drop_level = struct.unpack_from("<H", dec_items, off + _OFF_DROP_LEVEL)[0]
+        attr = struct.unpack_from("<I", dec_items, off + _OFF_ATTR)[0]
+        flags2 = struct.unpack_from("<I", dec_items, off + _OFF_FLAGS2)[0]
+        unique_effect0 = struct.unpack_from("<H", dec_items, off + _OFF_UNIQUE_DATA)[0]
+        is_extra = bool((attr >> 26) & 1)
+        is_unique = (type_val in EQUIP_TYPE_IDS and not is_extra and unique_effect0 != 0xFFFF)
+        is_dx = bool((attr >> 24) & 1)
+        is_ult = bool((flags2 >> 7) & 1)
+        effs = []
+        for j in range(4):
+            eff = struct.unpack_from("<H", dec_items, off + _OFF_EFFECTS + j * 10)[0]
+            if eff != 0xFFFF:
+                effs.append(eff)
+        effect_ids = tuple(effs)
+
+    return ItemInfo(
+        id=item_id,
+        name=name,
+        type=type_val,
+        base_price=base_price,
+        required_level=required_level,
+        drop_level=drop_level,
+        is_unique=is_unique,
+        is_dx=is_dx,
+        is_ult=is_ult,
+        effect_ids=effect_ids,
+    )
 
 
 def load_all_blocks_ordered(path: str) -> List[ItemInfo]:
