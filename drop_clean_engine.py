@@ -71,7 +71,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 起動後にバックグラウンドで releases/latest を確認し、新版があれば
@@ -1337,15 +1337,15 @@ class DropCleanEngineGUI:
         self._start_update_download(info)
 
     def _center_update_window(self, win: tk.Toplevel):
+        # 重要通知なのでメインUIに重ねず、デスクトップ(プライマリモニタ)中央に表示する
         try:
             win.update_idletasks()
             w, h = win.winfo_width(), win.winfo_height()
             if w <= 1 or h <= 1:
                 w, h = 420, 140
-            rx, ry = self.root.winfo_x(), self.root.winfo_y()
-            rw, rh = self.root.winfo_width(), self.root.winfo_height()
-            x = rx + (rw - w) // 2
-            y = max(0, ry + (rh - h) // 2)
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            x = max(0, (sw - w) // 2)
+            y = max(0, (sh - h) // 2)
             win.geometry(f"+{x}+{y}")
         except tk.TclError:
             pass
@@ -1359,7 +1359,7 @@ class DropCleanEngineGUI:
         frame = ttk.Frame(win, padding=16)
         frame.pack(fill="both", expand=True)
         msg = i18n.t("update_available_message", new=info["version"], current=f"v{APP_VERSION}")
-        notes = (info.get("notes") or "").strip()
+        notes = (info.get("notes") or "").replace("**", "").strip()
         if notes:
             if len(notes) > 800:
                 notes = notes[:800] + "…"
