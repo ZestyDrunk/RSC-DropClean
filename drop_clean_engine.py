@@ -71,7 +71,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 起動後にバックグラウンドで releases/latest を確認し、新版があれば
