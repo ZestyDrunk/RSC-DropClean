@@ -75,7 +75,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.12"
+APP_VERSION = "1.0.13"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -1049,6 +1049,7 @@ class DropListView(tk.Frame):
 
     ROW_H = 26
     ROW_GAP = 2
+    OPT_LINE_H = 16
     MAX_ROWS = 500
 
     def __init__(self, parent, height: int = 148):
@@ -1058,6 +1059,7 @@ class DropListView(tk.Frame):
         self.rows = []
         self.hover_index = None
         self.selected_index = None
+        self._row_bounds = []
         self.canvas = tk.Canvas(self, width=1, height=height, bg=c["panel"], highlightthickness=0, bd=0)
         self.vsb = SlimScrollbar(self, self.canvas.yview, surface="panel", width=6)
         self.canvas.configure(yscrollcommand=self.vsb.set)
@@ -1107,9 +1109,13 @@ class DropListView(tk.Frame):
             pass
 
     def _row_at(self, y):
-        idx = int((y - 3) // (self.ROW_H + self.ROW_GAP))
-        if 0 <= idx < len(self.rows):
-            return idx
+        try:
+            cy = self.canvas.canvasy(y)
+        except tk.TclError:
+            cy = y
+        for y1, y2, idx in self._row_bounds:
+            if y1 <= cy < y2:
+                return idx
         return None
 
     def _on_motion(self, event):
@@ -1141,6 +1147,12 @@ class DropListView(tk.Frame):
             t = t[:-1]
         return t + "…" if t else ""
 
+    def _draw_chip(self, cv, cx, cy, cw, text, c, f):
+        _canvas_round_rect(cv, cx, cy - 6, cx + cw, cy + 6, 4,
+                           fill=c["chip_bg"], outline=c["chip_border"], width=1)
+        cv.create_text(cx + cw / 2.0, cy, text=text, anchor="center",
+                       fill=c["chip_text"], font=f["chip"])
+
     def _redraw(self):
         try:
             cv = self.canvas
@@ -1148,24 +1160,55 @@ class DropListView(tk.Frame):
             c = ui_theme.colors()
             f = ui_theme.fonts(self)
             cv.delete("all")
+            self._row_bounds = []
             if not self.rows:
                 cv.create_text(w / 2.0, self._height / 2.0, text=i18n.t("drop_list_empty"),
                                fill=c["dim"], font=f["small"])
                 cv.configure(scrollregion=(0, 0, w, self._height))
                 return
-            step = self.ROW_H + self.ROW_GAP
-            total_h = len(self.rows) * step + 6
-            cv.configure(scrollregion=(0, 0, w, max(total_h, self._height)))
-            time_x = 11
-            pos_x = 57
-            item_x = 114
-            opt_w = 92
-            opt_x = max(item_x + 70, w - opt_w - 6)
-            item_max = opt_x - item_x - 5
-            rarity_key = {"normal": "normal", "rare": "rare", "unique": "unique", "super": "super"}
+            time_x = 10
+            pos_x = 52
+            item_x = 100
+            right_x = w - 5
+            item_max = 145
+            y = 3
             for i, row in enumerate(self.rows):
-                y1 = 3 + i * step
-                y2 = y1 + self.ROW_H
+                y1 = y
+                item_text = self._fit_text(f["list_bold"], row.get("item", ""), item_max)
+                item_w = f["list_bold"].measure(item_text)
+                opt_x = item_x + item_w + 10
+                opts = [str(o) for o in (row.get("options") or []) if str(o)]
+                chip_specs = []
+                for opt in opts:
+                    text = self._fit_text(f["chip"], opt, max(24, right_x - item_x - 10))
+                    cw = max(22, f["chip"].measure(text) + 10)
+                    chip_specs.append((text, cw))
+                opt_lines = []
+                inline = False
+                if chip_specs:
+                    total_w = sum(cw for _, cw in chip_specs) + 3 * (len(chip_specs) - 1)
+                    if total_w <= right_x - opt_x:
+                        inline = True
+                        opt_lines = [chip_specs]
+                    else:
+                        line = []
+                        line_w = 0
+                        max_line_w = right_x - item_x
+                        for text, cw in chip_specs:
+                            if cw > max_line_w:
+                                text = self._fit_text(f["chip"], text, max(24, max_line_w - 10))
+                                cw = max(22, f["chip"].measure(text) + 10)
+                            if line and line_w + 3 + cw > max_line_w:
+                                opt_lines.append(line)
+                                line = []
+                                line_w = 0
+                            line.append((text, cw))
+                            line_w += cw + (3 if len(line) > 1 else 0)
+                        if line:
+                            opt_lines.append(line)
+                extra_lines = 0 if inline or not opt_lines else len(opt_lines)
+                row_h = self.ROW_H + extra_lines * self.OPT_LINE_H
+                y2 = y1 + row_h
                 hovered = (i == self.hover_index)
                 selected = (i == self.selected_index)
                 if selected:
@@ -1192,7 +1235,7 @@ class DropListView(tk.Frame):
                     accent = c["super_text"]
                 if accent:
                     cv.create_line(6, y1 + 7, 6, y2 - 7, fill=accent, width=2, capstyle="round")
-                cy = (y1 + y2) / 2.0
+                cy = y1 + self.ROW_H / 2.0
                 cv.create_text(time_x, cy, text=row.get("time", ""), anchor="w",
                                fill=c["dim"], font=f["tiny"])
                 cv.create_text(pos_x, cy,
@@ -1205,24 +1248,26 @@ class DropListView(tk.Frame):
                     item_color = c["unique_text"]
                 elif rk == "super":
                     item_color = c["super_text"]
-                cv.create_text(item_x, cy,
-                               text=self._fit_text(f["list_bold"], row.get("item", ""), item_max),
+                cv.create_text(item_x, cy, text=item_text,
                                anchor="w", fill=item_color, font=f["list_bold"])
-                opts = row.get("options") or []
                 if not opts:
                     cv.create_text(opt_x + 2, cy, text="—", anchor="w", fill=c["dim"], font=f["tiny"])
-                else:
+                elif inline:
                     cx = opt_x
-                    for opt in opts:
-                        chip_text = self._fit_text(f["chip"], str(opt), opt_w - 10)
-                        cw = f["chip"].measure(chip_text) + 10
-                        if cx + cw > w - 5:
-                            break
-                        _canvas_round_rect(cv, cx, y1 + 7, cx + cw, y2 - 7, 4,
-                                           fill=c["chip_bg"], outline=c["chip_border"], width=1)
-                        cv.create_text(cx + cw / 2.0, cy, text=chip_text, anchor="center",
-                                       fill=c["chip_text"], font=f["chip"])
+                    for text, cw in chip_specs:
+                        self._draw_chip(cv, cx, cy, cw, text, c, f)
                         cx += cw + 3
+                else:
+                    for li, line in enumerate(opt_lines):
+                        line_cy = y1 + self.ROW_H + li * self.OPT_LINE_H + self.OPT_LINE_H / 2.0
+                        cx = item_x
+                        for text, cw in line:
+                            self._draw_chip(cv, cx, line_cy, cw, text, c, f)
+                            cx += cw + 3
+                self._row_bounds.append((y1, y2, i))
+                y = y2 + self.ROW_GAP
+            total_h = (y - self.ROW_GAP) + 3
+            cv.configure(scrollregion=(0, 0, w, max(total_h, self._height)))
         except tk.TclError:
             pass
 
@@ -1732,13 +1777,13 @@ class DropCleanEngineGUI:
         header.pack_propagate(False)
         lbl_time = ui_theme.ThemedLabel(header, text=i18n.t("col_time"), fg_key="dim",
                                         bg_key="panel", font=f["tiny_bold"])
-        lbl_time.place(x=11, rely=0.5, anchor="w")
+        lbl_time.place(x=10, rely=0.5, anchor="w")
         lbl_pos = ui_theme.ThemedLabel(header, text=i18n.t("col_pos"), fg_key="dim",
                                        bg_key="panel", font=f["tiny_bold"])
-        lbl_pos.place(x=57, rely=0.5, anchor="w")
+        lbl_pos.place(x=52, rely=0.5, anchor="w")
         lbl_item = ui_theme.ThemedLabel(header, text=i18n.t("col_item"), fg_key="table_head",
                                         bg_key="panel", font=f["tiny_bold"])
-        lbl_item.place(x=114, rely=0.5, anchor="w")
+        lbl_item.place(x=100, rely=0.5, anchor="w")
         lbl_opt = ui_theme.ThemedLabel(header, text=i18n.t("col_opt"), fg_key="table_head",
                                        bg_key="panel", font=f["tiny_bold"])
         lbl_opt.place(relx=1.0, x=-103, rely=0.5, anchor="w")
