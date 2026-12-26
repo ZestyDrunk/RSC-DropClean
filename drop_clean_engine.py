@@ -76,7 +76,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.29"
+APP_VERSION = "1.0.30"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -101,11 +101,25 @@ UPDATE_READY_TIMEOUT = 30.0
 UPDATE_FINALIZE_TIMEOUT = 30.0
 UPDATE_CLEANUP_TIMEOUT = 20.0
 
-# 更新時に旧EXEから新EXEへ引き継ぐ情報
-UPDATE_ENV_OLD_PID = "RSC_DROPCLEAN_UPDATE_OLD_PID"
-UPDATE_ENV_OLD_BOOTLOADER_PID = "RSC_DROPCLEAN_UPDATE_OLD_BOOTLOADER_PID"
-UPDATE_ENV_OLD_MEI = "RSC_DROPCLEAN_UPDATE_OLD_MEI"
-UPDATE_ENV_READY_EVENT = "RSC_DROPCLEAN_UPDATE_READY_EVENT"
+# 起動モードはコマンドライン引数だけで決める（ファイル名や環境変数でモードを変えない）
+UPDATE_ARG_APPLY = "--apply-update"          # 更新適用: --apply-update old_pid old_bootloader_pid old_mei ready_event
+UPDATE_ARG_ALLOW_MULTIPLE = "--allow-multiple"  # テスト用: 単一インスタンスガードをスキップ
+SINGLE_INSTANCE_MUTEX_NAME = "Local\\RSC_DropClean_SingleInstance"
+
+# 更新ハンドオフ（--apply-update のCLI引数から組み立てる辞書のキー）
+HANDOFF_OLD_PID = "old_pid"
+HANDOFF_OLD_BOOTLOADER_PID = "old_bootloader_pid"
+HANDOFF_OLD_MEI = "old_mei"
+HANDOFF_READY_EVENT = "ready_event"
+
+# 旧版(v1.0.5〜v1.0.29)からの更新時のみ、旧EXEが環境変数で渡してくるハンドオフを互換受理する
+_LEGACY_HANDOFF_ENV = {
+    "RSC_DROPCLEAN_UPDATE_OLD_PID": HANDOFF_OLD_PID,
+    "RSC_DROPCLEAN_UPDATE_OLD_BOOTLOADER_PID": HANDOFF_OLD_BOOTLOADER_PID,
+    "RSC_DROPCLEAN_UPDATE_OLD_MEI": HANDOFF_OLD_MEI,
+    "RSC_DROPCLEAN_UPDATE_READY_EVENT": HANDOFF_READY_EVENT,
+}
+# 旧版からの移行リランチの再帰防止フラグ（モード判定には使わない）
 UPDATE_ENV_RELAUNCHED = "RSC_DROPCLEAN_UPDATE_RELAUNCHED"
 # 子プロセスへ引き継いではいけないPyInstaller内部環境変数
 _PYI_INTERNAL_ENV_KEYS = ("_PYI_APPLICATION_HOME_DIR", "_PYI_ARCHIVE_FILE", "_PYI_PARENT_PROCESS_LEVEL", "_PYI_SPLASH_IPC", "_MEIPASS2")
@@ -124,6 +138,11 @@ _kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 _kernel32.WaitForSingleObject.restype = wintypes.DWORD
 _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 _kernel32.CloseHandle.restype = wintypes.BOOL
+_kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+_kernel32.CreateMutexW.restype = wintypes.HANDLE
+
+_ERROR_ALREADY_EXISTS = 183
+_single_instance_handle = None
 
 
 class UpdateCancelled(Exception):
@@ -193,12 +212,6 @@ def _rename_with_retry(src: str, dst: str, attempts: int = 10, delay: float = 0.
     return False
 
 
-def _is_updater_exe_name(name: str) -> bool:
-    """更新機能を有効にしてよい実行ファイル名か（本体 or 更新ステージングEXE）。"""
-    low = (name or "").lower()
-    return low == "dropclean.exe" or (low.startswith("dropclean.new") and low.endswith(".exe"))
-
-
 def _staging_files(base_dir: str, exclude_path: str = None):
     """アプリフォルダ内の更新ステージングEXE(DropClean.new*.exe)一覧。"""
     exclude = _norm_path(exclude_path) if exclude_path else ""
@@ -262,6 +275,82 @@ def _close_named_event(handle):
             pass
 
 
+def _show_native_message(text: str, title: str = "", error: bool = False, warning: bool = False):
+    try:
+        flags = 0
+        if warning:
+            icon = 0x30  # MB_ICONWARNING
+            flags = 0x00040000 | 0x00010000  # MB_TOPMOST | MB_SETFOREGROUND
+        elif error:
+            icon = 0x10  # MB_ICONERROR
+        else:
+            icon = 0x40  # MB_ICONINFORMATION
+        # オーナーなし(0)で表示するため、既存ウィンドウの子にならずデスクトップ中央に出る
+        ctypes.windll.user32.MessageBoxW(0, str(text), str(title or "RSC Drop Clean"), icon | flags)
+    except Exception:
+        pass
+
+
+def _acquire_single_instance() -> bool:
+    """通常起動時の単一インスタンス排他。既に起動中ならFalseを返す。"""
+    global _single_instance_handle
+    if _single_instance_handle:
+        return True
+    handle = _kernel32.CreateMutexW(None, False, SINGLE_INSTANCE_MUTEX_NAME)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
+        _kernel32.CloseHandle(handle)
+        return False
+    _single_instance_handle = handle
+    return True
+
+
+def _acquire_single_instance_after_update(base_dir: str) -> bool:
+    """更新完了後の新EXEが通常起動用の単一インスタンスを引き継ぐ。"""
+    for _ in range(25):
+        try:
+            if _acquire_single_instance():
+                return True
+        except OSError:
+            return False
+        _terminate_other_instances(base_dir)
+        time.sleep(0.2)
+    return False
+
+
+def _parse_cli_args(argv):
+    """起動引数を解析し (allow_multiple, update_handoff) を返す。"""
+    allow_multiple = False
+    handoff = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == UPDATE_ARG_ALLOW_MULTIPLE:
+            allow_multiple = True
+            i += 1
+        elif arg == UPDATE_ARG_APPLY:
+            if i + 4 >= len(argv):
+                raise ValueError(
+                    f"{UPDATE_ARG_APPLY} には old_pid, old_bootloader_pid, old_mei, ready_event の4つの値が必要です"
+                )
+            old_pid, old_boot, old_mei, event_name = argv[i + 1:i + 5]
+            if not old_pid.isdigit() or not old_boot.isdigit() or int(old_pid) <= 0 or not event_name:
+                raise ValueError(
+                    f"{UPDATE_ARG_APPLY} の引数が不正です: {argv[i + 1:i + 5]!r}"
+                )
+            handoff = {
+                HANDOFF_OLD_PID: str(int(old_pid)),
+                HANDOFF_OLD_BOOTLOADER_PID: str(int(old_boot)),
+                HANDOFF_OLD_MEI: "" if old_mei == "-" else old_mei,
+                HANDOFF_READY_EVENT: event_name,
+            }
+            i += 5
+        else:
+            raise ValueError(f"不明な起動引数です: {arg!r}")
+    return allow_multiple, handoff
+
+
 def _clean_pyinstaller_env(env: dict) -> dict:
     """PyInstaller onefileの内部環境変数を取り除き、子EXEを新規展開で起動させる。"""
     out = dict(env)
@@ -313,9 +402,9 @@ def _is_fresh_self_extraction() -> bool:
 def _relaunch_fresh_self(timeout: float = UPDATE_READY_TIMEOUT) -> bool:
     """
     PyInstallerの一時フォルダを再利用して起動してしまった旧版からの移行用。
-    内部環境変数を消した新プロセスを起動し、その起動確認イベントを待ってから
-    現在のプロセスを終了する。新プロセス側が旧プロセス終了後に旧一時フォルダと
-    旧バックアップを削除する。
+    内部環境変数を消した新プロセスを --apply-update 引数付きで起動し、その起動確認
+    イベントを待ってから現在のプロセスを終了する。新プロセス側が旧プロセス終了後に
+    旧一時フォルダと旧バックアップを削除する。
     """
     base = os.path.dirname(sys.executable)
     old_mei = getattr(sys, "_MEIPASS", "") or ""
@@ -325,23 +414,22 @@ def _relaunch_fresh_self(timeout: float = UPDATE_READY_TIMEOUT) -> bool:
     except Exception:
         return False
     env = _clean_pyinstaller_env(os.environ.copy())
-    for key in (
-        UPDATE_ENV_OLD_PID,
-        UPDATE_ENV_OLD_BOOTLOADER_PID,
-        UPDATE_ENV_OLD_MEI,
-        UPDATE_ENV_READY_EVENT,
-        UPDATE_ENV_RELAUNCHED,
-    ):
+    for key in (*_LEGACY_HANDOFF_ENV, UPDATE_ENV_RELAUNCHED):
         env.pop(key, None)
-    env[UPDATE_ENV_OLD_PID] = str(os.getpid())
-    env[UPDATE_ENV_OLD_MEI] = old_mei
-    env[UPDATE_ENV_READY_EVENT] = event_name
     env[UPDATE_ENV_RELAUNCHED] = "1"
+    cmd = [
+        sys.executable,
+        UPDATE_ARG_APPLY,
+        str(os.getpid()),
+        "0",
+        old_mei if old_mei else "-",
+        event_name,
+    ]
     proc = None
     signaled = False
     try:
         proc = subprocess.Popen(
-            [sys.executable],
+            cmd,
             cwd=base,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -442,6 +530,48 @@ def _terminate_pid_in_base(pid: int, base_dir: str, timeout: float = 3.0) -> boo
         return True
 
 
+def _self_and_bootloader_pids():
+    pids = {os.getpid()}
+    try:
+        pids.add(os.getppid())
+    except Exception:
+        pass
+    return pids
+
+
+def _terminate_other_instances(base_dir: str, exclude_pids=None) -> list:
+    """同じフォルダで動いている他のDropClean*.exeプロセスを終了する（自分と自ブートローダーは除外）。"""
+    base_norm = _norm_path(base_dir)
+    skip = set(exclude_pids or ()) | _self_and_bootloader_pids()
+    killed = []
+    try:
+        iterator = psutil.process_iter(["pid"])
+    except Exception:
+        return killed
+    for proc in iterator:
+        try:
+            pid = proc.pid
+            if not pid or pid in skip:
+                continue
+            try:
+                exe = proc.exe()
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                continue
+            if not exe:
+                continue
+            exe_norm = _norm_path(exe)
+            if _norm_path(os.path.dirname(exe_norm)) != base_norm:
+                continue
+            low = os.path.basename(exe_norm).lower()
+            if not (low.startswith("dropclean") and low.endswith(".exe")):
+                continue
+            if _terminate_process(proc, timeout=2.0):
+                killed.append(pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    return killed
+
+
 def _terminate_bootloader_parent_for_self() -> bool:
     """
     PyInstaller onefileの親ブートローダーを終了する。
@@ -501,14 +631,16 @@ def _finalize_new_update(base_dir: str, handoff: dict, current_exe: str, target_
       4. 旧一時フォルダ(_MEI*)を削除し確認
     """
     handoff = handoff or {}
-    old_pid = _parse_pid(handoff.get(UPDATE_ENV_OLD_PID))
-    boot_pid = _parse_pid(handoff.get(UPDATE_ENV_OLD_BOOTLOADER_PID))
-    old_mei = handoff.get(UPDATE_ENV_OLD_MEI)
+    old_pid = _parse_pid(handoff.get(HANDOFF_OLD_PID))
+    boot_pid = _parse_pid(handoff.get(HANDOFF_OLD_BOOTLOADER_PID))
+    old_mei = handoff.get(HANDOFF_OLD_MEI)
     if old_pid and old_pid != os.getpid():
         if not _wait_process_exit(old_pid, wait_old_timeout):
             _terminate_pid_in_base(old_pid, base_dir, timeout=3.0)
     if boot_pid and boot_pid != os.getpid():
         _terminate_pid_in_base(boot_pid, base_dir, timeout=3.0)
+    # 別インスタンスが同フォルダのEXEをロックしている場合に備えて終了させる
+    _terminate_other_instances(base_dir)
     replace_ok = _replace_running_staging_with_target(current_exe, target_exe, replace_timeout)
     current_mei = getattr(sys, "_MEIPASS", "") or ""
     old_mei_is_self = bool(old_mei) and _norm_path(old_mei) == _norm_path(current_mei)
@@ -586,17 +718,12 @@ def _remove_old_backup_files(base_dir: str):
 
 
 def _consume_update_handoff_env() -> dict:
-    """旧EXEから引き継いだ更新用の環境変数を取り出して削除する。"""
+    """旧版(v1.0.5〜v1.0.29)が環境変数で渡す更新ハンドオフを互換用に取り出す。"""
     handoff = {}
-    for key in (
-        UPDATE_ENV_OLD_PID,
-        UPDATE_ENV_OLD_BOOTLOADER_PID,
-        UPDATE_ENV_OLD_MEI,
-        UPDATE_ENV_READY_EVENT,
-    ):
-        val = os.environ.pop(key, None)
+    for env_key, handoff_key in _LEGACY_HANDOFF_ENV.items():
+        val = os.environ.pop(env_key, None)
         if val:
-            handoff[key] = val
+            handoff[handoff_key] = val
     return handoff
 
 
@@ -688,7 +815,7 @@ def _kill_old_update_processes(base_dir: str, handoff: dict = None):
     handoff = handoff or {}
     killed = []
     seen = set()
-    for key in (UPDATE_ENV_OLD_PID, UPDATE_ENV_OLD_BOOTLOADER_PID):
+    for key in (HANDOFF_OLD_PID, HANDOFF_OLD_BOOTLOADER_PID):
         try:
             pid = int(handoff.get(key) or 0)
         except (TypeError, ValueError):
@@ -753,7 +880,7 @@ def _cleanup_stale_update_files(base_dir: str, handoff: dict = None,
     期限まで処理する。最後まで残った場合はそのパス一覧を返す。
     """
     handoff = dict(handoff or {})
-    old_mei = handoff.get(UPDATE_ENV_OLD_MEI)
+    old_mei = handoff.get(HANDOFF_OLD_MEI)
     # 現在実行中の自分自身の一時フォルダは削除対象にしない
     current_mei = getattr(sys, "_MEIPASS", "") or ""
     if old_mei and _norm_path(old_mei) == _norm_path(current_mei):
@@ -1604,8 +1731,9 @@ class EngineCore:
 # GUI
 # ══════════════════════════════════════════════════════════════════════════
 class DropCleanEngineGUI:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: tk.Tk, *, allow_multiple: bool = False, update_handoff: dict = None):
         self.root = root
+        self._allow_multiple = bool(allow_multiple)
         self.root.title(f"{i18n.t('engine_title')} V{APP_VERSION}")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -1638,7 +1766,7 @@ class DropCleanEngineGUI:
         self._update_progress_bar: Optional[ttk.Progressbar] = None
         self._update_progress_label: Optional[ttk.Label] = None
         self._update_poll_active = False
-        self._update_handoff = _consume_update_handoff_env()
+        self._update_handoff = dict(update_handoff or {})
 
         # 前回終了時の位置を復元し、以後は画面上端より上に消えないよう常時制限する
         self._restore_window_position()
@@ -1679,7 +1807,7 @@ class DropCleanEngineGUI:
         # 起動直後はGUI表示を優先し、少し遅らせてからバックグラウンドで更新確認する
         if self._updater_enabled():
             self._cleanup_update_leftovers()
-            if self._update_handoff.get(UPDATE_ENV_READY_EVENT):
+            if self._update_handoff.get(HANDOFF_READY_EVENT):
                 # 新方式: 新EXE側として起動確認を旧EXEへ通知し、旧EXE終了後に
                 # 実行中の自分自身をDropClean.exeへ置換する
                 self._start_new_update_finalize()
@@ -2348,13 +2476,8 @@ class DropCleanEngineGUI:
     # ── アプリ内アップデート(GitHub Releases) ──
     @staticmethod
     def _updater_enabled() -> bool:
-        """
-        自動アップデートは配布用EXE(DropClean.exe)または更新ステージングEXE
-        (DropClean.new*.exe)として実行している時のみ有効。
-        ソース実行や別名EXEでは無効にする。
-        """
-        return (bool(getattr(sys, "frozen", False))
-                and _is_updater_exe_name(os.path.basename(sys.executable)))
+        """自動アップデートは配布用EXE(frozen)でのみ有効。"""
+        return bool(getattr(sys, "frozen", False))
 
     def _cleanup_update_leftovers(self):
         """
@@ -2399,11 +2522,18 @@ class DropCleanEngineGUI:
         旧EXEへ「新EXEの初期化完了」を通知し、旧EXE終了後に
         ステージングEXE自身をDropClean.exeへ原子的に置換する。
         """
-        event_name = self._update_handoff.get(UPDATE_ENV_READY_EVENT)
+        event_name = self._update_handoff.get(HANDOFF_READY_EVENT)
         handoff = dict(self._update_handoff)
         self._update_handoff = {}
-        if event_name:
-            _open_and_signal_event(event_name)
+        if not _open_and_signal_event(event_name):
+            _show_native_message(
+                f"旧バージョンへの起動確認通知に失敗しました（イベント: {event_name}）。"
+                "更新を確定できません。",
+                i18n.t("update_error_title"),
+                error=True,
+            )
+            self.root.after(0, self.root.destroy)
+            return
         threading.Thread(
             target=self._finalize_new_update_worker,
             args=(handoff,),
@@ -2423,6 +2553,8 @@ class DropCleanEngineGUI:
             except Exception:
                 pass
             _rebind_pyinstaller_archive(target)
+            if not self._allow_multiple:
+                _acquire_single_instance_after_update(base)
         else:
             try:
                 self.update_queue.put(("finalize_failed", None))
@@ -2859,25 +2991,22 @@ class DropCleanEngineGUI:
             return
 
         env = _clean_pyinstaller_env(os.environ.copy())
-        for key in (
-            UPDATE_ENV_OLD_PID,
-            UPDATE_ENV_OLD_BOOTLOADER_PID,
-            UPDATE_ENV_OLD_MEI,
-            UPDATE_ENV_READY_EVENT,
-            UPDATE_ENV_RELAUNCHED,
-        ):
+        for key in (*_LEGACY_HANDOFF_ENV, UPDATE_ENV_RELAUNCHED):
             env.pop(key, None)
-        env[UPDATE_ENV_OLD_PID] = str(os.getpid())
-        env[UPDATE_ENV_OLD_BOOTLOADER_PID] = str(os.getppid())
-        mei = getattr(sys, "_MEIPASS", "")
-        if mei:
-            env[UPDATE_ENV_OLD_MEI] = str(mei)
-        env[UPDATE_ENV_READY_EVENT] = event_name
+        mei = getattr(sys, "_MEIPASS", "") or ""
+        cmd = [
+            staging,
+            UPDATE_ARG_APPLY,
+            str(os.getpid()),
+            str(os.getppid()),
+            str(mei) if mei else "-",
+            event_name,
+        ]
 
         try:
             # windowed EXE(コンソール無し)からの起動でも標準ハンドル不足で失敗しないよう明示的にNULへ
             proc = subprocess.Popen(
-                [staging],
+                cmd,
                 cwd=base,
                 env=env,
                 stdin=subprocess.DEVNULL,
@@ -3002,16 +3131,47 @@ class DropCleanEngineGUI:
 
 
 def main():
+    # 起動モード（通常／テスト用多重起動／更新適用）はここ1箇所で決める。
+    # ファイル名ではモードを変えない。旧版からの更新時のみ環境変数引き継ぎを互換受理する。
+    try:
+        allow_multiple, cli_handoff = _parse_cli_args(sys.argv[1:])
+    except ValueError as e:
+        _show_native_message(str(e), "RSC Drop Clean", error=True)
+        return
+    legacy_handoff = _consume_update_handoff_env()
+    update_handoff = cli_handoff or (
+        legacy_handoff if legacy_handoff.get(HANDOFF_READY_EVENT) else None
+    )
+    is_update_mode = update_handoff is not None
+
     # 旧版の更新処理から起動され、PyInstallerの一時フォルダを再利用してしまった場合は、
     # 内部環境変数を消して新規展開のプロセスへ引き継ぐ（旧版からの一度きりの移行処理）。
     relaunched = os.environ.pop(UPDATE_ENV_RELAUNCHED, None) == "1"
-    if (
-        getattr(sys, "frozen", False)
-        and _is_updater_exe_name(os.path.basename(sys.executable))
-        and not relaunched
-        and not _is_fresh_self_extraction()
-    ):
+    if getattr(sys, "frozen", False) and not relaunched and not _is_fresh_self_extraction():
         if _relaunch_fresh_self():
+            return
+
+    settings = AppSettings(get_base_dir())
+    if settings.language in i18n.SUPPORTED_LANGUAGES:
+        i18n.set_language(settings.language)
+    ui_theme.set_theme(settings.theme)
+
+    # 通常起動のみ単一インスタンスを保証する（更新モードは旧インスタンスの終了を待つため除外）
+    if not is_update_mode and not allow_multiple:
+        try:
+            acquired = _acquire_single_instance()
+        except OSError as e:
+            _show_native_message(
+                f"単一インスタンスの初期化に失敗しました: {type(e).__name__}: {e}",
+                i18n.t("engine_title"),
+                error=True,
+            )
+            return
+        if not acquired:
+            # 既存ウィンドウには触らず、多重起動の警告ダイアログだけを表示して終了する
+            _show_native_message(
+                i18n.t("already_running"), i18n.t("engine_title"), warning=True,
+            )
             return
 
     # 初回起動時のみ、日本語/Englishの選択ダイアログを表示する。
@@ -3019,7 +3179,6 @@ def main():
     # この選択ダイアログは本体ウィンドウとは独立した単発のTkウィンドウとして
     # 完結させてから閉じる(隠した本体ウィンドウの子として出すと、Windows環境で
     # ウィンドウごと非表示のまま固まることがあるため)。
-    settings = AppSettings(get_base_dir())
     if settings.language not in i18n.SUPPORTED_LANGUAGES:
         lang = i18n.prompt_language_selection()
         settings.language = lang
@@ -3029,7 +3188,7 @@ def main():
 
     root = tk.Tk()
     root.configure(bg=ui_theme.colors()["bg"])
-    DropCleanEngineGUI(root)
+    DropCleanEngineGUI(root, allow_multiple=allow_multiple, update_handoff=update_handoff)
     root.mainloop()
 
 

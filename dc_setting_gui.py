@@ -169,6 +169,33 @@ class DCSettingApp:
 
         self._build_ui()
         self._init_load()
+        # アイテム説明カード(追加装飾): GUI表示と既存の初期化が終わってから遅延接続する
+        # 不要になった場合は item_tooltip.py と _setup_item_tooltip / _on_item_tooltip_error を削除する
+        self.root.after(300, self._setup_item_tooltip)
+
+    def _setup_item_tooltip(self):
+        try:
+            if not self.root.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        try:
+            from item_tooltip import attach_item_tooltip
+            self._item_tooltip = attach_item_tooltip(
+                self.root, self.tree,
+                settings=self.settings,
+                block_items=self.block_items,
+                names_map=self.jp_names_map,
+                on_error=self._on_item_tooltip_error,
+            )
+        except Exception as e:
+            self._on_item_tooltip_error(f"ツールチップ初期化エラー: {type(e).__name__}: {e}")
+
+    def _on_item_tooltip_error(self, message: str):
+        try:
+            self.status_var.set(message)
+        except tk.TclError:
+            pass
 
     # ── UI構築 ──
     def _build_ui(self):
@@ -220,27 +247,39 @@ class DCSettingApp:
         row3 = ttk.Frame(frame3.body, style="Panel.TFrame")
         row3.pack(fill="x")
 
-        for text, cmd in (
-            (i18n.t("bulk_on_display"), lambda: self._bulk_set(True, only_display=True)),
-            (i18n.t("bulk_off_display"), lambda: self._bulk_set(False, only_display=True)),
-            (i18n.t("bulk_on_all"), lambda: self._bulk_set(True, only_display=False)),
-            (i18n.t("bulk_off_all"), lambda: self._bulk_set(False, only_display=False)),
+        for text, cmd, tip in (
+            (i18n.t("bulk_on_display"), lambda: self._bulk_set(True, only_display=True), i18n.t("bulk_tip_display")),
+            (i18n.t("bulk_off_display"), lambda: self._bulk_set(False, only_display=True), i18n.t("bulk_tip_display")),
+            (i18n.t("bulk_on_all"), lambda: self._bulk_set(True, only_display=False), i18n.t("bulk_tip_all")),
+            (i18n.t("bulk_off_all"), lambda: self._bulk_set(False, only_display=False), i18n.t("bulk_tip_all")),
         ):
             ui_theme.GlassButton(row3, text, cmd, height=28, padx=10,
-                                 surface="panel", font_key="small").pack(side="left", padx=(0, 6))
+                                 surface="panel", font_key="small", tooltip=tip).pack(side="left", padx=(0, 6))
 
+        # ツールチップはボタン名の繰り返しを避け、対象条件だけを短く表示する。
+        # 1250 は「ULTフラグあり かつ 要求Lv==1250」のみで判定（unique不問）。
+        # コラプテッドフォース・ダスター(5631)／ブルーム(5632)／ダークコア(5633) の3件は
+        # 同じ Corrupted Force 系だが uniqueData 未実装（全枠0xFFFF）で is_unique=False のため、
+        # unique を条件にすると取りこぼす。将来 uniqueData が追加されてもこの条件なら対象に含まれる。
+        # 詳細なメモ（効果ID・未翻訳名など）は i18n.py の quick_tip_1250 付近に記載。
         quick_rows = (
-            (("u_only", i18n.t("quick_u_only")), ("dxu", "DXU"), ("bfu", "BFU")),
-            (("775", "775"), ("800", "800"), ("900", "900"),
-             ("1000", "1000"), ("1100", "1100"), ("1250", "1250")),
+            (("u_only", i18n.t("quick_u_only"), i18n.t("quick_tip_u_only")),
+             ("dxu", "DXU", i18n.t("quick_tip_dxu")),
+             ("bfu", "BFU", i18n.t("quick_tip_bfu"))),
+            (("775", "775", i18n.t("quick_tip_775")),
+             ("800", "800", i18n.t("quick_tip_800")),
+             ("900", "900", i18n.t("quick_tip_900")),
+             ("1000", "1000", i18n.t("quick_tip_1000")),
+             ("1100", "1100", i18n.t("quick_tip_1100")),
+             ("1250", "1250", i18n.t("quick_tip_1250"))),
         )
         for specs in quick_rows:
             qrow = ttk.Frame(frame3.body, style="Panel.TFrame")
             qrow.pack(fill="x", pady=(6, 0))
-            for kind, label in specs:
+            for kind, label, tip in specs:
                 ui_theme.GlassButton(
                     qrow, label, lambda k=kind, l=label: self._quick_set(k, l),
-                    height=28, padx=10, surface="panel", font_key="small",
+                    height=28, padx=10, surface="panel", font_key="small", tooltip=tip,
                 ).pack(side="left", padx=(0, 6))
 
         ui_theme.ThemedLabel(
@@ -670,6 +709,9 @@ class DCSettingApp:
         if kind == "1100":
             return item.is_unique and item.is_dx and lv == 1100
         if kind == "1250":
+            # 1250 は unique 不問: コラプテッドフォース・ダスター(5631)／ブルーム(5632)／
+            # ダークコア(5633) は uniqueData 未実装で is_unique=False のため、
+            # unique を条件にすると取りこぼす（詳細は i18n.py の quick_tip_1250 付近）。
             return item.is_ult and lv == 1250
         raise ValueError(f"unknown quick button kind: {kind}")
 

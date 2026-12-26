@@ -19,10 +19,11 @@ import os
 import shutil
 from typing import List, Optional
 
-import i18n
 from paths_common import get_base_dir
 
 MAX_PROFILES = 10
+# プロファイルフォルダ名は言語設定に依存させない（日本語/英語どちらの環境でも同じ名前にする）
+DEFAULT_PROFILE_NAME = "Default"
 
 
 class DCManager:
@@ -122,16 +123,16 @@ class DCManager:
 
     def load_or_create_default(self, item_count: int) -> str:
         """
-        プロファイルが1つも無い場合、現在の言語設定に応じた名前
-        ("オリジナル" / "Original") でゼロ埋めの DC.dat(item_count バイト)を
-        作成して返す。既にあれば先頭のものを返す。
+        プロファイルが1つも無い場合、常に DEFAULT_PROFILE_NAME ("Default") で
+        ゼロ埋めの DC.dat(item_count バイト)を作成して返す。
+        既にあれば先頭のものを返す。
         """
         self.ensure_dc_root_exists()
         profiles = self.get_profiles()
         if profiles:
             return profiles[0]
 
-        default_name = i18n.t("default_profile_name")
+        default_name = DEFAULT_PROFILE_NAME
         original_dir = os.path.join(self.dc_root, default_name)
         os.makedirs(original_dir, exist_ok=True)
         original_path = os.path.join(original_dir, "DC.dat")

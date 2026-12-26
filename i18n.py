@@ -133,6 +133,15 @@ _STRINGS = {
     # 共通
     "error_title": {"ja": "エラー", "en": "Error"},
     "confirm_title": {"ja": "確認", "en": "Confirm"},
+    "already_running": {
+        "ja": "RSC ドロップクリーンはすでに起動しています。\n\n"
+              "多重起動は設定やDCデータの上書きなど、思わぬ不具合を引き起こすおそれがあるため、"
+              "同時に1つだけ起動できるようにしています。",
+        "en": "RSC Drop Clean is already running.\n\n"
+              "Running multiple instances at the same time can cause unexpected problems, "
+              "such as overwriting settings or DC data. "
+              "For this reason, only one instance can run at a time.",
+    },
     "on": {"ja": "ON", "en": "ON"},
     "off": {"ja": "OFF", "en": "OFF"},
     "display_scope": {"ja": "表示中", "en": "Shown items"},
@@ -141,7 +150,6 @@ _STRINGS = {
         "ja": "item.dat が見つかりません。RSCのインストールパスを確認するか、設定で item.dat の場所を指定してください。",
         "en": "item.dat could not be found. Please check the RSC install path, or specify the item.dat location in settings.",
     },
-    "default_profile_name": {"ja": "オリジナル", "en": "Original"},
     "lua_load_failed": {
         "ja": "Luaファイルの読み込みに失敗しました: {err}",
         "en": "Failed to load the Lua file: {err}",
@@ -163,6 +171,8 @@ _STRINGS = {
     "bulk_off_display": {"ja": "表示中のみOFF", "en": "OFF (Shown Only)"},
     "bulk_on_all": {"ja": "全てON", "en": "ON (All)"},
     "bulk_off_all": {"ja": "全てOFF", "en": "OFF (All)"},
+    "bulk_tip_display": {"ja": "現在表示しているカテゴリ", "en": "Currently displayed category"},
+    "bulk_tip_all": {"ja": "すべてのアイテム", "en": "All items"},
     "check_meaning_info": {
         "ja": "チェック有り(ON)=アイテム非表示 / チェック無し(OFF)=アイテム表示",
         "en": "Checked (ON) = item hidden / Unchecked (OFF) = item shown",
@@ -207,6 +217,29 @@ _STRINGS = {
         "en": "{scope} changes saved.",
     },
     "quick_u_only": {"ja": "Uのみ", "en": "U only"},
+    "quick_tip_u_only": {"ja": "DX・ULT以外のユニーク装備", "en": "Unique, not DX/ULT"},
+    "quick_tip_dxu": {"ja": "ユニークかつDXの装備", "en": "Unique + DX"},
+    "quick_tip_bfu": {"ja": "BFU専用効果を持つ775 ULTユニーク", "en": "Lv775 ULT uniques with BFU effect"},
+    "quick_tip_775": {"ja": "775 ULTユニーク（BFU以外）", "en": "Lv775 ULT uniques (excl. BFU)"},
+    "quick_tip_800": {"ja": "800 DXユニーク装備", "en": "Lv800 DX unique items"},
+    "quick_tip_900": {"ja": "900 ULTユニーク装備", "en": "Lv900 ULT unique items"},
+    "quick_tip_1000": {"ja": "1000 ULTユニーク装備", "en": "Lv1000 ULT unique items"},
+    "quick_tip_1100": {"ja": "1100 DXユニーク装備", "en": "Lv1100 DX unique items"},
+    # 【1250 の条件とツールチップの「非ユニーク含む」について】
+    # 1250 ボタンは「ULTフラグあり かつ 要求Lv==1250」だけで判定し、unique は条件にしていない。
+    # 現行 item.dat では 1250 ULT 装備が54件あり、そのうち51件はユニーク装備だが、
+    # 残り3件は uniqueData を持たない（is_unique=False）別枠の装備:
+    #   - ID 5631: コラプテッドフォース・ダスター（ほうき, 要求Lv1250, DropLv1250, 効果721/722/931）
+    #   - ID 5632: コラプテッドフォース・ブルーム（ほうき, 要求Lv1250, DropLv1250, 効果195/932）
+    #   - ID 5633: コラプテッドフォース・ダークコア（ダークコア, 要求Lv1250, DropLv1250, 効果200/932）
+    # 3件とも同じ Corrupted Force 系だが、uniqueData 6枠が未実装（全枠0xFFFF）で、
+    # 通常効果は持つものの is_unique=False・DXなし・ULTフラグのみ。
+    # Lua名もこの3件だけ未翻訳の「コラプテッドフォース…」で、他の1250装備は
+    # 「堕落したフォース…／堕落した力の…」になっている（実装漏れ・未実装の可能性が高い）。
+    # そのため unique を条件に入れるとこの3件が一括切替から漏れる。ゲーム更新で
+    # uniqueData が追加されても「ULT && 要求Lv1250」なら引き続き対象に含まれる。
+    # ツールチップは内部事情を出さず「1250 ULT装備」とだけ表示する（この3件も対象に含まれる）。
+    "quick_tip_1250": {"ja": "1250 ULT装備", "en": "Lv1250 ULT items"},
     "quick_confirm_title": {"ja": "一括切り替えの確認", "en": "Confirm bulk toggle"},
     "quick_confirm_body": {
         "ja": "「{label}」（{count} 件）を一括変更します。\nON = 非表示 / OFF = 表示",
