@@ -34,8 +34,10 @@ _OFF_EFFECTS = 0x9E         # 4枠×10B。先頭WORDがEffectID（0xFFFFで終�
 _OFF_ATTR = 308             # DWORD: bit24=isDXItem, bit26=isExtraItem
 _OFF_FLAGS2 = 340           # DWORD: bit7=m_bf1IsUltimate
 
-# クライアント c_aItemEquipPlace で装備扱いになる種別（後発の58:双剣, 59:ほうき, 60:ダークコアを含む）
-EQUIP_TYPE_IDS = frozenset(range(0, 34)) | frozenset({54, 55, 56, 58, 59, 60})
+# クライアント c_aItemEquipPlace で装備扱いになる種別
+# （後発の58:双剣, 59:ほうき, 60:ダークコア、2027/1/1追加の63:銃, 64:魔弾石,
+#   65:錬金石, 66:触媒石, 67:アンカー, 68:ラム酒, 69:大砲, 70:エネルギーチャージャーを含む）
+EQUIP_TYPE_IDS = frozenset(range(0, 34)) | frozenset({54, 55, 56, 58, 59, 60, 63, 64, 65, 66, 67, 68, 69, 70})
 
 _REG_KEY_PATH = r"Software\L&K Logic Korea\Red Stone for Community"
 _REG_VALUE_NAMES = ("Path", "path", "Excute Folder")

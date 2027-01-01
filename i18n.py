@@ -103,6 +103,14 @@ TYPE_NAMES = {
     60: {"ja": "ダークコア", "en": "Dark Core"},
     61: {"ja": "コスチューム", "en": "Costume"},
     62: {"ja": "魔法石", "en": "Magic Stone"},
+    63: {"ja": "銃", "en": "Gun"},
+    64: {"ja": "魔弾石", "en": "Magic Bullet Stone"},
+    65: {"ja": "錬金石", "en": "Alchemy Stone"},
+    66: {"ja": "触媒石", "en": "Catalyst Stone"},
+    67: {"ja": "アンカー", "en": "Anchor"},
+    68: {"ja": "ラム酒", "en": "Rum"},
+    69: {"ja": "大砲", "en": "Cannon"},
+    70: {"ja": "エネルギーチャージャー", "en": "Energy Charger"},
 }
 
 
