@@ -76,7 +76,7 @@ from dc_setting_gui import DCSettingApp
 from paths_common import get_base_dir
 
 # アプリのバージョン。GitHub Release のタグ(vX.Y.Z)と一致させること。
-APP_VERSION = "1.0.31"
+APP_VERSION = "1.0.32"
 
 # ── アプリ内アップデート (GitHub Releases) ──
 # 流れ:
@@ -1902,13 +1902,20 @@ class DropCleanEngineGUI:
         self.dc_settings_btn.pack(side="right")
 
         # ドロップリスト開閉ボタン(通常ボタンサイズ・左寄せ)
+        # 日本語版のみ、ボタンの右にLua未翻訳アイテムの注意書きを出す
         self._log_expanded = False
         self._expanded_height = None
+        log_row = ui_theme.ThemedFrame(self.root, bg_key="bg")
+        log_row.pack(fill="x", padx=pad + 1, pady=(3, 0))
         self.log_toggle_btn = ui_theme.GlassButton(
-            self.root, self._log_toggle_text(), self._toggle_log,
+            log_row, self._log_toggle_text(), self._toggle_log,
             height=28, padx=10, surface="bg", font_key="small",
         )
-        self.log_toggle_btn.pack(anchor="w", padx=pad + 1, pady=(3, 0))
+        self.log_toggle_btn.pack(side="left")
+        if i18n.get_language() == "ja":
+            ui_theme.ThemedLabel(log_row, text=i18n.t("drop_list_lua_note"),
+                                 fg_key="muted", bg_key="bg",
+                                 font=f["small"]).pack(side="left", padx=(8, 0))
 
         # 展開パネル(ドロップリスト)
         self.list_card = ui_theme.RoundedCard(self.root, padding=7)

@@ -293,6 +293,9 @@ _STRINGS = {
     "drop_list_all": {"ja": "すべて", "en": "All"},
     "drop_list_show": {"ja": "ドロップリストを表示", "en": "Show drop list"},
     "drop_list_hide": {"ja": "ドロップリストを隠す", "en": "Hide drop list"},
+    # 日本語版のみ表示する注意書き(英語版では出さない。t()は空文字だとjaへ
+    # フォールバックするため、表示可否は呼び出し側で言語判定する)
+    "drop_list_lua_note": {"ja": "Lua日本語がないものは英語表記のままです。", "en": ""},
     "drop_list_empty": {"ja": "ドロップはまだありません", "en": "No drops yet"},
     "view_log_btn": {"ja": "ログ", "en": "Log"},
     "view_drops_btn": {"ja": "ドロップ", "en": "Drops"},
